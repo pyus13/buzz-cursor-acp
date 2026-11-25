@@ -1,0 +1,37 @@
+{
+  "id": "local.cursor-acp",
+  "name": "Cursor (ACP)",
+  "apiVersion": 1,
+  "description": "Run Cursor agents on your own Cursor plan instead of an API key, through Cursor's CLI and the Agent Client Protocol.",
+  "discovery": {
+    "category": "agents",
+    "tags": [
+      "code",
+      "coding-agents"
+    ]
+  },
+  "host": {
+    "processes": [
+      {
+        "id": "cursor-agent",
+        "program": "cursor-agent"
+      }
+    ],
+    "commands": [
+      {
+        "id": "status",
+        "program": "cursor-agent",
+        "args": ["status"],
+        "maxOutputBytes": 4096
+      },
+      {
+        "id": "logout",
+        "program": "cursor-agent",
+        "args": ["logout"],
+        "maxOutputBytes": 4096
+      }
+    ],
+    "mcp": true,
+    "files": true
+  }
+}

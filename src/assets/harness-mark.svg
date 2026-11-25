@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <mask id="ch-cut"><rect width="32" height="32" fill="#fff"/><circle cx="25.3" cy="25.3" r="7.15" fill="#000"/></mask>
+  </defs>
+  <path d="M5.50 2.50 L5.50 24.50 L11.00 19.00 L14.96 26.92 L18.70 25.16 L14.74 17.46 L22.00 17.46 Z" fill="#FFFFFF" stroke="#18181B" stroke-width="2.4" stroke-linejoin="round" mask="url(#ch-cut)"/>
+  <circle cx="25.3" cy="25.3" r="5.9" fill="#18181B"/>
+  <g transform="translate(25.3 25.3)"><path d="M0 -2.85 V2.85 M-2.85 0 H2.85" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/></g>
+</svg>
