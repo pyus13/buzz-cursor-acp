@@ -49,6 +49,19 @@ export function steerPrompt(turn) {
 export const withSystemPrompt = (text, system) =>
   system ? `<${SYSTEM}>\n${system.trim()}\n</${SYSTEM}>\n\n${text}` : text;
 
+/** A prompt with Buzz's system prompt as it is now, when it changed since the
+ * session last saw it (other instructions, memory or team): the session
+ * carries on with its history, as Buzz's Claude resumes with a new one. */
+export const withSystemUpdate = (text, system) =>
+  `<${SYSTEM} updated="true">\nYour Buzz instructions changed. These replace the earlier ones in this session:\n\n${system.trim()}\n</${SYSTEM}>\n\n${text}`;
+
+/** A short, stable fingerprint of a text, to tell whether it changed. */
+export function fingerprint(text) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+  return `${text.length.toString(36)}.${hash.toString(36)}`;
+}
+
 /** A Buzz tool's own name (`send`), when the call is one. Cursor names an MCP
  * tool's server in its input (`providerIdentifier`) and its title
  * (`buzz: send`, or `buzz-send: send` when it asks to run it). */
@@ -210,6 +223,44 @@ export function nearestLevel(levels, wanted) {
       undefined,
     );
 }
+
+// --- context and Fast
+
+const tokens = (value) => {
+  const found = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(String(value).trim());
+  if (!found) return 0;
+  return Number(found[1]) * (found[2]?.toLowerCase() === "m" ? 1_000_000 : found[2] ? 1_000 : 1);
+};
+
+/** A model's context and Fast options, from its config options: each with
+ * the option id, its values and the one it starts on. `context.max` is its
+ * largest window. */
+export function extrasOf(configOptions) {
+  const options = Array.isArray(configOptions) ? configOptions : [];
+  const find = (id) => options.find((option) => option?.id === id && option.category !== "thought_level");
+  const context = find("context");
+  const fast = find("fast");
+  const values = (option) => choicesOf(option?.options).map((choice) => choice.value);
+  const sizes = values(context).filter((value) => tokens(value) > 0);
+  return {
+    ...(sizes.length > 1
+      ? {
+          context: {
+            id: context.id,
+            values: sizes,
+            current: context.currentValue,
+            max: sizes.reduce((best, value) => (tokens(value) > tokens(best) ? value : best)),
+          },
+        }
+      : {}),
+    ...(fast && values(fast).includes("true") && values(fast).includes("false")
+      ? { fast: { id: fast.id, current: fast.currentValue } }
+      : {}),
+  };
+}
+
+/** A context window as Buzz labels it: "1m" is 1M. */
+export const contextLabel = (value) => String(value).toUpperCase();
 
 /** Thinking ids as Buzz labels them. */
 export const effortLabel = (id) =>

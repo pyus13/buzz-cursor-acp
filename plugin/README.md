@@ -18,6 +18,8 @@ Cursor**. Or run `cursor-agent login` in a terminal.
 
 - **Model, Thinking:** every model Cursor offers you, and each one's thinking
   levels. A new model keeps the nearest thinking level.
+- **Context, Fast:** for models that offer them, the larger context window and
+  Cursor's Fast mode.
 - **Instructions:** what the agent does.
 - **Workspace:** the folder Cursor works in.
 - **Sessions:** one Cursor session per thread, or per channel.

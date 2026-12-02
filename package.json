@@ -1,6 +1,6 @@
 {
   "name": "buzz-cursor-acp",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "description": "A Buzz harness plugin that runs Cursor's CLI through the Agent Client Protocol, on your own Cursor plan.",
   "type": "module",

@@ -5,6 +5,7 @@ import {
   DEFAULTS,
   describeMigration,
   readConfig,
+  sameSession,
   sessionShape,
   SYNCED_SCHEMA,
   withSyncedSettings,
@@ -18,19 +19,21 @@ describe("readConfig", () => {
 
   it("keeps valid values and replaces invalid ones", () => {
     expect(
-      readConfig({ model: " gpt-5.5 ", effort: "low", mode: "auto", workspace: "  ", scope: "channel", instructions: "x" }),
-    ).toEqual({ model: "gpt-5.5", effort: "low", mode: "auto", instructions: "x", workspace: "~/.buzz", scope: "channel" });
-    expect(readConfig({ mode: "yolo", scope: "everything", model: 3 })).toMatchObject({
+      readConfig({ model: " gpt-5.5 ", effort: "low", mode: "auto", workspace: "  ", scope: "channel", instructions: "x", context: "max", fast: "on" }),
+    ).toEqual({ model: "gpt-5.5", effort: "low", mode: "auto", instructions: "x", workspace: "~/.buzz", scope: "channel", context: "max", fast: "on" });
+    expect(readConfig({ mode: "yolo", scope: "everything", model: 3, context: "2m", fast: "yes" })).toMatchObject({
       mode: "bypassPermissions",
       scope: "thread",
       model: "",
+      context: "",
+      fast: "",
     });
   });
 });
 
 describe("synced settings", () => {
   it("lists only the settings that may sync", () => {
-    expect(Object.keys(SYNCED_SCHEMA)).toEqual(["model", "effort", "scope", "mode"]);
+    expect(Object.keys(SYNCED_SCHEMA)).toEqual(["model", "effort", "scope", "mode", "context", "fast"]);
     expect(SYNCED_SCHEMA.mode).toContain("bypassPermissions");
   });
 
@@ -46,12 +49,13 @@ describe("synced settings", () => {
 });
 
 describe("sessionShape", () => {
-  it("changes with instructions, workspace or scope, not model or mode", () => {
+  it("is another session only with another workspace or scope, as in Buzz's Claude", () => {
     const base = readConfig({});
-    expect(sessionShape({ ...base, model: "auto", mode: "plan" })).toBe(sessionShape(base));
-    expect(sessionShape({ ...base, instructions: "new" })).not.toBe(sessionShape(base));
-    expect(sessionShape({ ...base, workspace: "~/w" })).not.toBe(sessionShape(base));
-    expect(sessionShape({ ...base, scope: "channel" })).not.toBe(sessionShape(base));
+    const same = (change) => sameSession(sessionShape(base), sessionShape({ ...base, ...change }));
+    expect(same({ model: "auto", mode: "plan", context: "max" })).toBe(true);
+    expect(same({ instructions: "new" })).toBe(true);
+    expect(same({ workspace: "~/w" })).toBe(false);
+    expect(same({ scope: "channel" })).toBe(false);
   });
 });
 

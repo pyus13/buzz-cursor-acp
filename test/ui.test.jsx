@@ -261,6 +261,37 @@ describe("New agent", () => {
   });
 });
 
+describe("Context and Fast", () => {
+  it("are offered for a model that has them, and save with the agent", async () => {
+    services();
+    const save = vi.fn(async () => {});
+    const agent = { key: "agent-1", type: "t", config: readConfig({ model: "claude-opus-5-5" }), configBase: { settings: "rev1" } };
+    await render(<SettingsTab agent={agent} save={save} settingsSection="identity" />);
+    await settle();
+    await settle();
+    expect(named("Context")).toBeDefined();
+    await act(async () => named("Context").click());
+    await settle();
+    await act(async () => [...container.querySelectorAll('[role="option"]')].find((option) => option.textContent.startsWith("1M")).click());
+    await act(async () => named("Fast").click());
+    await settle();
+    await act(async () => [...container.querySelectorAll('[role="option"]')].find((option) => option.textContent.startsWith("On")).click());
+    await settle();
+    await act(async () => container.querySelector('button[type="submit"]').click());
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-opus-5-5", context: "max", fast: "on" }), { base: { settings: "rev1" } });
+  });
+
+  it("are not offered for a model without them", async () => {
+    services();
+    const agent = { key: "agent-1", type: "t", config: readConfig({ model: "auto-smart" }), configBase: { settings: "rev1" } };
+    await render(<SettingsTab agent={agent} save={async () => {}} settingsSection="identity" />);
+    await settle();
+    await settle();
+    expect(named("Context")).toBeUndefined();
+    expect(named("Fast")).toBeUndefined();
+  });
+});
+
 describe("Agent setup", () => {
   it("says which Cursor account and team it runs on, and switches accounts", async () => {
     services();

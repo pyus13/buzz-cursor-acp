@@ -4,8 +4,9 @@
 // short-lived Cursor process that opens no session. Signing in runs
 // Cursor's own sign-in, in the browser.
 import { AcpConnection } from "../acp/connection.js";
-import { accountOf, effortLabel, errorText, needsSignIn, thinkingOf } from "../acp/protocol.js";
+import { accountOf, effortLabel, errorText, extrasOf, needsSignIn, thinkingOf } from "../acp/protocol.js";
 import { CURSOR_LOGIN, LOGOUT_COMMAND, SIGN_IN_TIMEOUT_MS, START_TIMEOUT_MS, STATUS_COMMAND, TITLE } from "../constants.js";
+import { CONFIG_DIR } from "../acp/connection.js";
 import { DEFAULTS } from "../config.js";
 
 const CHECKING = Object.freeze({ readiness: "checking", models: [], loading: true });
@@ -86,9 +87,11 @@ export class Catalog {
     return state.default;
   }
 
-  /** The thinking level `model` starts on, by Cursor's defaults. */
-  defaultLevel(model) {
-    return this.state.models.find((entry) => entry.id === model)?.effort;
+  /** What `model` starts on by Cursor's defaults: its thinking level,
+   * context window and Fast. */
+  modelDefaults(model) {
+    const entry = this.state.models.find((item) => item.id === model);
+    return entry ? { effort: entry.effort, context: entry.context?.default, fast: entry.fast?.default } : {};
   }
 
   async read() {
@@ -126,12 +129,29 @@ export class Catalog {
     }
   }
 
-  /** Who `cursor-agent status` says is signed in, if it says. */
+  /** Who is signed in: as Cursor saved it in this harness's settings once it
+   * started signed in, else as `cursor-agent status` says, which can take
+   * longer than Buzz lets a command run on a busy computer. */
   async account() {
+    const saved = await this.savedAccount();
+    if (saved) return saved;
     if (typeof this.host.runCommand !== "function") return undefined;
     const output = await this.host.runCommand(STATUS_COMMAND).catch(() => null);
     const found = accountOf(output);
     return found?.signedIn ? { email: found.email, ...(found.team ? { team: found.team } : {}) } : undefined;
+  }
+
+  async savedAccount() {
+    if (typeof this.host.readFile !== "function") return undefined;
+    try {
+      const config = JSON.parse(new TextDecoder().decode(await this.host.readFile(`${CONFIG_DIR}/cli-config.json`)));
+      const { email, teamName } = config?.authInfo ?? {};
+      return typeof email === "string" && email
+        ? { email, ...(typeof teamName === "string" && teamName ? { team: teamName } : {}) }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Signs in with a Cursor account in the browser, as `cursor-agent login`
@@ -176,11 +196,14 @@ export function modelsOf(listed) {
     .filter((model) => typeof model?.value === "string" && model.value)
     .map((model) => {
       const { levels, current } = thinkingOf(model.configOptions);
+      const extras = extrasOf(model.configOptions);
       return {
         id: model.value,
         label: typeof model.name === "string" && model.name ? model.name : model.value,
         efforts: levels.map((level) => ({ id: level.id, label: effortLabel(level.id) })),
         ...(current ? { effort: current } : {}),
+        ...(extras.context ? { context: { default: extras.context.current, max: extras.context.max } } : {}),
+        ...(extras.fast ? { fast: { default: extras.fast.current } } : {}),
       };
     });
 }

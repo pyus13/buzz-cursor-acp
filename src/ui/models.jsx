@@ -1,6 +1,6 @@
 // Model and Thinking pickers, as Buzz's own harnesses list them: the default
 // first, then each model; a model's own thinking levels, Automatic first.
-import { effortLabel, nearestLevel } from "../acp/protocol.js";
+import { contextLabel, effortLabel, nearestLevel } from "../acp/protocol.js";
 import { CursorLogoIcon } from "./icons.jsx";
 import { h, useEffect, useSyncExternalStore } from "./react.js";
 import { Select } from "./select.jsx";
@@ -109,6 +109,53 @@ export function ModelSelect({ catalog, current, onChange, disabled, variant, app
       align={align}
       disabled={disabled || !catalog.models.length}
       onValueChange={(model) => onChange(withModel(catalog, defaults, current, model))}
+    />
+  );
+}
+
+/** The catalog entry a config runs on: its own model, else the default. */
+const entryOf = (catalog, defaults, model) =>
+  catalog.models.find((entry) => entry.id === (model || defaults.model || catalog.default));
+
+/** Context: the model's default window, or its largest. Shown only for a
+ * model that offers more than one. */
+export function ContextSelect({ catalog, current, onChange, disabled, variant }) {
+  const defaults = useDefaults();
+  const context = entryOf(catalog, defaults, current.model)?.context;
+  if (!context?.max || context.max === context.default) return null;
+  return (
+    <Select
+      label="Context"
+      value={current.context}
+      options={[
+        { value: "", label: `${contextLabel(context.default)} · Default`, description: "Faster, smaller requests. Cursor summarizes a session when it fills." },
+        { value: "max", label: contextLabel(context.max), description: "Keeps more history. Each request is bigger, slower and uses more." },
+      ]}
+      variant={variant}
+      disabled={disabled}
+      onValueChange={(value) => onChange({ ...current, context: value === "max" ? "max" : "" })}
+    />
+  );
+}
+
+/** Fast: Cursor's faster capacity, for a model that offers it. */
+export function FastSelect({ catalog, current, onChange, disabled, variant }) {
+  const defaults = useDefaults();
+  const fast = entryOf(catalog, defaults, current.model)?.fast;
+  if (!fast) return null;
+  const own = fast.default === "true" ? "On" : "Off";
+  return (
+    <Select
+      label="Fast"
+      value={current.fast}
+      options={[
+        { value: "", label: `${own} · Default` },
+        { value: "on", label: "On", description: "Quicker replies; uses your Cursor usage faster." },
+        { value: "off", label: "Off" },
+      ]}
+      variant={variant}
+      disabled={disabled}
+      onValueChange={(value) => onChange({ ...current, fast: value === "on" || value === "off" ? value : "" })}
     />
   );
 }

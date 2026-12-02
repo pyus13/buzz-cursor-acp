@@ -9,6 +9,11 @@ export const DEFAULTS = Object.freeze({
   instructions: "",
   workspace: "~/.buzz",
   scope: "thread",
+  /** "" for the model's default context (300K on most), "max" for its
+   * largest (1M on most). */
+  context: "",
+  /** "" for the model's default, "on" or "off" for Cursor's Fast. */
+  fast: "",
 });
 
 const MODE_IDS = MODES.map(([id]) => id);
@@ -24,6 +29,8 @@ export function readConfig(value) {
     instructions: text("instructions"),
     workspace: text("workspace").trim() || DEFAULTS.workspace,
     scope: raw.scope === "channel" ? "channel" : "thread",
+    context: raw.context === "max" ? "max" : "",
+    fast: raw.fast === "on" || raw.fast === "off" ? raw.fast : "",
   };
 }
 
@@ -35,6 +42,8 @@ export const SYNCED_SCHEMA = Object.freeze({
   effort: "string",
   scope: ["thread", "channel"],
   mode: MODE_IDS,
+  context: "string",
+  fast: "string",
 });
 
 /** A config with its synced fields taken from `settings`. A field they leave
@@ -49,10 +58,23 @@ export function withSyncedSettings(config, settings) {
   return { ...config, ...synced };
 }
 
-/** What a Cursor session is created from. When it changes, the conversation
- * starts a new session; model, thinking and permissions change in place. */
+/** What a Cursor session is created from: its workspace and scope. When it
+ * changes, the conversation starts a new session. Instructions, memory,
+ * model, thinking and permissions change in place, as in Buzz's Claude: the
+ * session carries on with its history. */
 export const sessionShape = (settings) =>
   JSON.stringify([settings.instructions, settings.workspace, settings.scope]);
+
+/** Whether two saved shapes are the same session: instructions, the first
+ * field, no longer count, so sessions saved before keep going. */
+export function sameSession(a, b) {
+  try {
+    const [x, y] = [JSON.parse(a), JSON.parse(b)];
+    return x[1] === y[1] && x[2] === y[2];
+  } catch {
+    return a === b;
+  }
+}
 
 /** Instructions and workspace move with an agent that changes harness, as
  * between Buzz's own harnesses. */

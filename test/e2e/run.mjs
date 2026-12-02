@@ -300,21 +300,6 @@ try {
     process.exitCode = 1;
     throw new Error("signed out");
   }
-  if (want("mcp")) {
-    // An agent's process leaves the person's own MCP servers alone.
-    const first = delivery("Say 'ok'.", { root: "ev-mcp" });
-    await settle(first);
-    const key = (expand("~/.buzz")).replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
-    const disabled = JSON.parse(readFileSync(expand(`~/.cursor/buzz-acp/projects/${key}/mcp-disabled.json`), "utf8"));
-    const own = Object.keys(JSON.parse(readFileSync(expand("~/.cursor/mcp.json"), "utf8")).mcpServers ?? {}).filter((name) => name !== "buzz");
-    log("disabled", disabled.join(" "));
-    expect(own.every((name) => disabled.includes(name)), "your own MCP servers are disabled for agents");
-    const children = processes
-      .map((child) => execFileSync("sh", ["-c", `for c in $(pgrep -P ${child.pid}); do ps -o command= -p $c; done || true`]).toString().trim())
-      .filter(Boolean);
-    log("children", JSON.stringify(children));
-    expect(!children.some((command) => /mcp/i.test(command)), "agent processes start none of your MCP servers");
-  }
   if (want("models")) {
     const models = await registered.models({ config: {} });
     log("models", models.current, models.models.map((m) => `${m.id}[${m.efforts.map((e) => e.id).join(",")}]`).join(" "));
@@ -405,6 +390,21 @@ try {
       prompt: async () => "Timer fired: send the owner the word 'tick'.",
     });
     expect(result.ok && sent.some((s) => s.conversation === "(standalone)" && /tick/i.test(s.text ?? "")), "a timer runs as a standalone turn with Buzz tools");
+  }
+  if (want("mcp")) {
+    // An agent's process leaves the person's own MCP servers alone.
+    const first = delivery("Say 'ok'.", { root: "ev-mcp" });
+    await settle(first);
+    const key = (expand("~/.buzz")).replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+    const disabled = JSON.parse(readFileSync(expand(`~/.cursor/buzz-acp/projects/${key}/mcp-disabled.json`), "utf8"));
+    const own = Object.keys(JSON.parse(readFileSync(expand("~/.cursor/mcp.json"), "utf8")).mcpServers ?? {}).filter((name) => name !== "buzz");
+    log("disabled", disabled.join(" "));
+    expect(own.every((name) => disabled.includes(name)), "your own MCP servers are disabled for agents");
+    const children = processes
+      .map((child) => execFileSync("sh", ["-c", `for c in $(pgrep -P ${child.pid}); do ps -o command= -p $c; done || true`]).toString().trim())
+      .filter(Boolean);
+    log("children", JSON.stringify(children));
+    expect(!children.some((command) => /mcp/i.test(command)), "agent processes start none of your MCP servers");
   }
   if (want("failure")) {
     const broken = delivery("hello", { root: "ev-broken", config: { workspace: "/dev/null/nope" } });

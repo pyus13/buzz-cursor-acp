@@ -226,7 +226,7 @@ export class AgentRuntime {
         sessionId,
         created.configOptions,
         wantedOptions(delivery, settings, this.defaults, fallback),
-        (model) => catalog.defaultLevel(model),
+        (model) => catalog.modelDefaults(model),
       );
       const text = await prompt();
       if (text === undefined) return { ok: true };

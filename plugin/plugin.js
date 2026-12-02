@@ -1,4 +1,4 @@
-// Cursor (ACP) for Buzz 1.0.1. Built from src/ by scripts/build.mjs; edit the sources, not this file.
+// Cursor (ACP) for Buzz 1.1.0. Built from src/ by scripts/build.mjs; edit the sources, not this file.
 
 // src/constants.js
 var TYPE_ID = "cursor-acp";
@@ -42,7 +42,12 @@ var DEFAULTS = Object.freeze({
   mode: "bypassPermissions",
   instructions: "",
   workspace: "~/.buzz",
-  scope: "thread"
+  scope: "thread",
+  /** "" for the model's default context (300K on most), "max" for its
+   * largest (1M on most). */
+  context: "",
+  /** "" for the model's default, "on" or "off" for Cursor's Fast. */
+  fast: ""
 });
 var MODE_IDS = MODES.map(([id]) => id);
 function readConfig(value) {
@@ -54,14 +59,18 @@ function readConfig(value) {
     mode: MODE_IDS.includes(raw.mode) ? raw.mode : DEFAULTS.mode,
     instructions: text("instructions"),
     workspace: text("workspace").trim() || DEFAULTS.workspace,
-    scope: raw.scope === "channel" ? "channel" : "thread"
+    scope: raw.scope === "channel" ? "channel" : "thread",
+    context: raw.context === "max" ? "max" : "",
+    fast: raw.fast === "on" || raw.fast === "off" ? raw.fast : ""
   };
 }
 var SYNCED_SCHEMA = Object.freeze({
   model: "string",
   effort: "string",
   scope: ["thread", "channel"],
-  mode: MODE_IDS
+  mode: MODE_IDS,
+  context: "string",
+  fast: "string"
 });
 function withSyncedSettings(config, settings) {
   const synced = Object.fromEntries(
@@ -70,6 +79,14 @@ function withSyncedSettings(config, settings) {
   return { ...config, ...synced };
 }
 var sessionShape = (settings) => JSON.stringify([settings.instructions, settings.workspace, settings.scope]);
+function sameSession(a, b) {
+  try {
+    const [x, y] = [JSON.parse(a), JSON.parse(b)];
+    return x[1] === y[1] && x[2] === y[2];
+  } catch {
+    return a === b;
+  }
+}
 function carry(saved) {
   const { instructions, workspace } = readConfig(saved);
   return {
@@ -191,6 +208,18 @@ ${system.trim()}
 </${SYSTEM}>
 
 ${text}` : text;
+var withSystemUpdate = (text, system) => `<${SYSTEM} updated="true">
+Your Buzz instructions changed. These replace the earlier ones in this session:
+
+${system.trim()}
+</${SYSTEM}>
+
+${text}`;
+function fingerprint(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619) >>> 0;
+  return `${text.length.toString(36)}.${hash.toString(36)}`;
+}
 function buzzToolOf(call) {
   const input = call?.rawInput;
   if (input && typeof input === "object" && input.providerIdentifier === "buzz" && typeof input.toolName === "string")
@@ -285,6 +314,31 @@ function nearestLevel(levels, wanted) {
     void 0
   );
 }
+var tokens = (value) => {
+  const found = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(String(value).trim());
+  if (!found) return 0;
+  return Number(found[1]) * (found[2]?.toLowerCase() === "m" ? 1e6 : found[2] ? 1e3 : 1);
+};
+function extrasOf(configOptions) {
+  const options = Array.isArray(configOptions) ? configOptions : [];
+  const find = (id) => options.find((option) => option?.id === id && option.category !== "thought_level");
+  const context = find("context");
+  const fast = find("fast");
+  const values = (option) => choicesOf(option?.options).map((choice) => choice.value);
+  const sizes = values(context).filter((value) => tokens(value) > 0);
+  return {
+    ...sizes.length > 1 ? {
+      context: {
+        id: context.id,
+        values: sizes,
+        current: context.currentValue,
+        max: sizes.reduce((best, value) => tokens(value) > tokens(best) ? value : best)
+      }
+    } : {},
+    ...fast && values(fast).includes("true") && values(fast).includes("false") ? { fast: { id: fast.id, current: fast.currentValue } } : {}
+  };
+}
+var contextLabel = (value) => String(value).toUpperCase();
 var effortLabel = (id) => id === "xhigh" ? "Extra high" : `${String(id).charAt(0).toUpperCase()}${String(id).slice(1)}`;
 function observationsOf(answer, model, at = Date.now(), requestId) {
   if (!answer || typeof answer.stopReason !== "string") return [];
@@ -330,7 +384,7 @@ function promptSections(text) {
 }
 
 // src/acp/connection.js
-var CLIENT_INFO = { name: "buzz-cursor-acp", version: true ? "1.0.1" : "dev" };
+var CLIENT_INFO = { name: "buzz-cursor-acp", version: true ? "1.1.0" : "dev" };
 var CONFIG_DIR = "~/.cursor/buzz-acp";
 var modeArgs = (mode) => mode === "bypassPermissions" ? ["--force"] : mode === "auto" ? ["--auto-review"] : [];
 var AcpConnection = class _AcpConnection {
@@ -394,7 +448,9 @@ var AcpConnection = class _AcpConnection {
         cwd,
         args,
         // Settings and data (per-workspace state) apart from the person's own.
-        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir },
+        // BUZZ_CURSOR_AGENT lets the person's own Cursor and Claude Code hooks
+        // tell an agent's tool calls from their own sessions' and skip them.
+        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir, BUZZ_CURSOR_AGENT: "1" },
         ...agent ? { agentCredential: true } : {},
         onStdout: (data) => {
           buffer += data;
@@ -578,7 +634,7 @@ async function setOption(connection, sessionId, options, id, value) {
   const changed = await connection.request("session/set_config_option", { sessionId, configId: id, value }, START_TIMEOUT_MS);
   return Array.isArray(changed?.configOptions) ? changed.configOptions : options.map((item) => item.id === id ? { ...item, currentValue: value } : item);
 }
-async function applyOptions(connection, sessionId, configOptions, wanted, defaultLevel = () => void 0) {
+async function applyOptions(connection, sessionId, configOptions, wanted, defaults = () => ({})) {
   let options = configOptions;
   for (const category of ["mode", "model"]) {
     const [value, synced] = wanted[category] ?? [];
@@ -591,8 +647,17 @@ async function applyOptions(connection, sessionId, configOptions, wanted, defaul
     options = await setOption(connection, sessionId, options, option.id, value);
   }
   const model = optionOf(options, "model")?.currentValue;
-  const level = nearestLevel(thinkingOf(options).levels, wanted.thinking?.[0] || defaultLevel(model));
-  for (const [id, value] of Object.entries(level?.set ?? {}))
+  const own = defaults(model) ?? {};
+  const level = nearestLevel(thinkingOf(options).levels, wanted.thinking?.[0] || own.effort);
+  const extras = extrasOf(options);
+  const context = wanted.context?.[0] === "max" ? extras.context?.max : own.context;
+  const fast = wanted.fast?.[0] === "on" ? "true" : wanted.fast?.[0] === "off" ? "false" : own.fast;
+  const set = {
+    ...level?.set ?? {},
+    ...extras.context && context && extras.context.values.includes(context) ? { [extras.context.id]: context } : {},
+    ...extras.fast && fast ? { [extras.fast.id]: fast } : {}
+  };
+  for (const [id, value] of Object.entries(set))
     if (options.find((option) => option.id === id)?.currentValue !== value)
       options = await setOption(connection, sessionId, options, id, value);
   return options;
@@ -606,7 +671,9 @@ function wantedOptions(delivery, settings, defaults, fallback = {}) {
     mode: [agentMode(settings.mode), "mode" in synced],
     model: [model, !delivery.model && Boolean(settings.model) && "model" in synced],
     // A model takes the thinking level asked for, moved to its nearest.
-    thinking: [effort]
+    thinking: [effort],
+    context: [settings.context],
+    fast: [settings.fast]
   };
 }
 function outcomeOf(stopReason) {
@@ -799,10 +866,15 @@ var Conversation = class {
       this.record.sessionId,
       this.options,
       wantedOptions(delivery, settings, this.agent.defaults, fallback),
-      (model) => catalog.defaultLevel(model)
+      (model) => catalog.modelDefaults(model)
     );
     this.mode = settings.mode;
     if (item.stopped) return STOPPED;
+    this.system = await this.agent.kit.systemPrompt(delivery, {
+      scope: settings.scope,
+      cwd: await this.agent.workspace(settings),
+      instructions: settings.instructions
+    });
     const before = this.record.cursor;
     const prompt = await this.agent.kit.turnPrompt(delivery, conversation, this.cursorOption());
     if (item.stopped) {
@@ -813,13 +885,16 @@ var Conversation = class {
     const { connection } = this;
     const fresh = Boolean(this.fresh);
     const summary = fresh ? this.record.summary : void 0;
+    const seen = this.record.system;
+    const system = this.system ? fingerprint(this.system) : void 0;
+    const changed = !fresh && Boolean(system) && seen !== system;
     turn.record = await this.agent.transcripts.begin(this.agent.key, this.key, {
       sessionId: this.record.sessionId,
       newSession: fresh,
       channelId: conversation.channel,
       root: conversation.root,
       delivery,
-      system: fresh ? this.system : void 0,
+      system: fresh || changed ? this.system : void 0,
       prompt: withSummary(prompt.text, summary),
       config: this.configLabels()
     });
@@ -833,10 +908,13 @@ var Conversation = class {
       const text = turnText(withSummary(prompt.text, summary), settings.mode);
       turn.request = connection.request("session/prompt", {
         sessionId: this.record.sessionId,
-        prompt: [{ type: "text", text: fresh ? withSystemPrompt(text, this.system) : text }]
+        prompt: [
+          { type: "text", text: fresh ? withSystemPrompt(text, this.system) : changed ? withSystemUpdate(text, this.system) : text }
+        ]
       });
       this.record.cursor = prompt.cursor;
       if (summary) delete this.record.summary;
+      if (system) this.record.system = system;
       this.save();
       delivery.acknowledged?.();
       let answer = await this.settle(turn, conversation);
@@ -857,6 +935,7 @@ var Conversation = class {
         if (this.record) {
           this.record.cursor = before;
           if (summary) this.record.summary = summary;
+          this.record.system = seen;
         }
         if (fresh) this.fresh = true;
       }
@@ -889,8 +968,15 @@ var Conversation = class {
     const model = optionOf(this.options, "model");
     const modelName = choicesOf(model?.options).find((choice) => choice.value === model?.currentValue)?.name;
     const thinking = thinkingOf(this.options).current;
+    const { context, fast } = extrasOf(this.options);
     const mode = MODES.find(([id]) => id === this.mode)?.[1];
-    return [modelName, thinking && `${effortLabel(thinking)} thinking`, mode].filter(Boolean);
+    return [
+      modelName,
+      thinking && `${effortLabel(thinking)} thinking`,
+      context?.current && `${contextLabel(context.current)} context`,
+      fast?.current === "true" && "Fast",
+      mode
+    ].filter(Boolean);
   }
   // --- the Cursor session
   /** Makes the session live for this turn: reuses it, or starts the
@@ -903,12 +989,14 @@ var Conversation = class {
     this.mode = settings.mode;
     this.handler = this.agent.tools(agentHandle, conversation, cwd);
     const shape = sessionShape(settings);
-    if (this.live && this.connection && !this.connection.closed && this.record?.shape === shape && this.connection.mode === settings.mode) {
+    const same2 = this.record?.shape === void 0 || sameSession(this.record.shape, shape);
+    if (this.live && this.connection && !this.connection.closed && same2 && this.connection.mode === settings.mode) {
+      this.record.shape = shape;
       this.agent.opened(this);
       return;
     }
     await this.close();
-    if (this.record?.shape !== void 0 && this.record.shape !== shape) this.forget();
+    if (!same2) this.forget();
     await this.agent.makeRoom(this);
     this.agent.opened(this);
     try {
@@ -936,11 +1024,6 @@ var Conversation = class {
     this.mcp = mcp;
     void mcp.closed?.then(() => {
       if (this.mcp === mcp) this.lose();
-    });
-    this.system = await this.agent.kit.systemPrompt(delivery, {
-      scope: settings.scope,
-      cwd,
-      instructions: settings.instructions
     });
     const params = sessionParams(cwd, mcp);
     let opened;
@@ -1370,7 +1453,7 @@ var AgentRuntime = class {
         sessionId,
         created.configOptions,
         wantedOptions(delivery, settings, this.defaults, fallback),
-        (model) => catalog.defaultLevel(model)
+        (model) => catalog.modelDefaults(model)
       );
       const text = await prompt();
       if (text === void 0) return { ok: true };
@@ -1483,9 +1566,11 @@ var Catalog = class {
     const state = this.state.models.length ? this.state : await this.ensure().catch(() => this.state);
     return state.default;
   }
-  /** The thinking level `model` starts on, by Cursor's defaults. */
-  defaultLevel(model) {
-    return this.state.models.find((entry) => entry.id === model)?.effort;
+  /** What `model` starts on by Cursor's defaults: its thinking level,
+   * context window and Fast. */
+  modelDefaults(model) {
+    const entry = this.state.models.find((item) => item.id === model);
+    return entry ? { effort: entry.effort, context: entry.context?.default, fast: entry.fast?.default } : {};
   }
   async read() {
     const cwd = await this.host.resolveDirectory(DEFAULTS.workspace);
@@ -1521,12 +1606,26 @@ var Catalog = class {
       void connection.stop();
     }
   }
-  /** Who `cursor-agent status` says is signed in, if it says. */
+  /** Who is signed in: as Cursor saved it in this harness's settings once it
+   * started signed in, else as `cursor-agent status` says, which can take
+   * longer than Buzz lets a command run on a busy computer. */
   async account() {
+    const saved = await this.savedAccount();
+    if (saved) return saved;
     if (typeof this.host.runCommand !== "function") return void 0;
     const output = await this.host.runCommand(STATUS_COMMAND).catch(() => null);
     const found = accountOf(output);
     return found?.signedIn ? { email: found.email, ...found.team ? { team: found.team } : {} } : void 0;
+  }
+  async savedAccount() {
+    if (typeof this.host.readFile !== "function") return void 0;
+    try {
+      const config = JSON.parse(new TextDecoder().decode(await this.host.readFile(`${CONFIG_DIR}/cli-config.json`)));
+      const { email, teamName } = config?.authInfo ?? {};
+      return typeof email === "string" && email ? { email, ...typeof teamName === "string" && teamName ? { team: teamName } : {} } : void 0;
+    } catch {
+      return void 0;
+    }
   }
   /** Signs in with a Cursor account in the browser, as `cursor-agent login`
    * does, then reads the catalog again. With `switching`, the signed-in
@@ -1564,11 +1663,14 @@ var Catalog = class {
 function modelsOf(listed) {
   return (Array.isArray(listed?.models) ? listed.models : []).filter((model) => typeof model?.value === "string" && model.value).map((model) => {
     const { levels, current } = thinkingOf(model.configOptions);
+    const extras = extrasOf(model.configOptions);
     return {
       id: model.value,
       label: typeof model.name === "string" && model.name ? model.name : model.value,
       efforts: levels.map((level) => ({ id: level.id, label: effortLabel(level.id) })),
-      ...current ? { effort: current } : {}
+      ...current ? { effort: current } : {},
+      ...extras.context ? { context: { default: extras.context.current, max: extras.context.max } } : {},
+      ...extras.fast ? { fast: { default: extras.fast.current } } : {}
     };
   });
 }
@@ -2722,6 +2824,47 @@ function ModelSelect({ catalog, current, onChange, disabled, variant, appearance
     }
   );
 }
+var entryOf = (catalog, defaults, model) => catalog.models.find((entry) => entry.id === (model || defaults.model || catalog.default));
+function ContextSelect({ catalog, current, onChange, disabled, variant }) {
+  const defaults = useDefaults();
+  const context = entryOf(catalog, defaults, current.model)?.context;
+  if (!context?.max || context.max === context.default) return null;
+  return /* @__PURE__ */ h(
+    Select,
+    {
+      label: "Context",
+      value: current.context,
+      options: [
+        { value: "", label: `${contextLabel(context.default)} \xB7 Default`, description: "Faster, smaller requests. Cursor summarizes a session when it fills." },
+        { value: "max", label: contextLabel(context.max), description: "Keeps more history. Each request is bigger, slower and uses more." }
+      ],
+      variant,
+      disabled,
+      onValueChange: (value) => onChange({ ...current, context: value === "max" ? "max" : "" })
+    }
+  );
+}
+function FastSelect({ catalog, current, onChange, disabled, variant }) {
+  const defaults = useDefaults();
+  const fast = entryOf(catalog, defaults, current.model)?.fast;
+  if (!fast) return null;
+  const own = fast.default === "true" ? "On" : "Off";
+  return /* @__PURE__ */ h(
+    Select,
+    {
+      label: "Fast",
+      value: current.fast,
+      options: [
+        { value: "", label: `${own} \xB7 Default` },
+        { value: "on", label: "On", description: "Quicker replies; uses your Cursor usage faster." },
+        { value: "off", label: "Off" }
+      ],
+      variant,
+      disabled,
+      onValueChange: (value) => onChange({ ...current, fast: value === "on" || value === "off" ? value : "" })
+    }
+  );
+}
 function ThinkingSelect({ catalog, current, onChange, disabled, variant }) {
   const defaults = useDefaults();
   return /* @__PURE__ */ h(
@@ -2871,12 +3014,14 @@ var same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 var LABELS = {
   model: "Model",
   effort: "Thinking",
+  context: "Context",
+  fast: "Fast",
   instructions: "Instructions",
   workspace: "Workspace",
   scope: "Sessions",
   mode: "Permissions"
 };
-var shown = (key, value) => key === "scope" ? SCOPES.find(([id]) => id === value)?.[1] : key === "mode" ? MODES.find(([id]) => id === value)?.[1] : value || (key === "instructions" ? "No instructions" : "Default");
+var shown = (key, value) => key === "scope" ? SCOPES.find(([id]) => id === value)?.[1] : key === "mode" ? MODES.find(([id]) => id === value)?.[1] : key === "context" ? value === "max" ? "Largest" : "Default" : key === "fast" ? value === "on" ? "On" : value === "off" ? "Off" : "Default" : value || (key === "instructions" ? "No instructions" : "Default");
 function useDraft(saved) {
   const [state, setState] = useState({ draft: saved, latest: saved, conflicts: [] });
   const opened = useRef(saved);
@@ -2950,7 +3095,7 @@ function SettingsTab({ agent, save, settingsHost, settingsSection, settingsConte
     },
     error && /* @__PURE__ */ h("p", { ref: errorRef, tabIndex: -1, role: "alert", className: "buzz-field-error" }, error),
     unavailable && /* @__PURE__ */ h("p", { className: "text-body-sm text-muted", style: { margin: 0 } }, "Your edits stay in this form. You can save them when configuration is available again."),
-    settingsSection !== "runtime" && /* @__PURE__ */ h(Fragment, null, ["model", "effort"].filter((field) => conflicts.includes(field)).map((field) => /* @__PURE__ */ h(Conflict, { key: field, field, latest, draft, resolve, disabled: saving })), /* @__PURE__ */ h(SettingsGroup, null, settingsHost?.typeControl?.(configChanged) ?? null, /* @__PURE__ */ h(ModelSelect, { catalog, current: draft, onChange: setDraft, variant: "preference", align: "start" }), /* @__PURE__ */ h(ThinkingSelect, { catalog, current: draft, onChange: setDraft, variant: "preference" })), catalog.error && /* @__PURE__ */ h("div", { style: row }, /* @__PURE__ */ h("span", { role: "alert", className: "text-body-sm text-danger" }, catalog.error), catalog.signedOut && services.openSetup ? /* @__PURE__ */ h(Button, { size: "sm", onClick: services.openSetup }, "Set up") : /* @__PURE__ */ h(Button, { size: "sm", loading: catalog.loading, onClick: catalog.retry }, "Try again")), /* @__PURE__ */ h("div", { style: stack("var(--space-2)") }, conflicts.includes("instructions") && /* @__PURE__ */ h(Conflict, { field: "instructions", latest, draft, resolve, disabled: saving }), /* @__PURE__ */ h(
+    settingsSection !== "runtime" && /* @__PURE__ */ h(Fragment, null, ["model", "effort", "context", "fast"].filter((field) => conflicts.includes(field)).map((field) => /* @__PURE__ */ h(Conflict, { key: field, field, latest, draft, resolve, disabled: saving })), /* @__PURE__ */ h(SettingsGroup, null, settingsHost?.typeControl?.(configChanged) ?? null, /* @__PURE__ */ h(ModelSelect, { catalog, current: draft, onChange: setDraft, variant: "preference", align: "start" }), /* @__PURE__ */ h(ThinkingSelect, { catalog, current: draft, onChange: setDraft, variant: "preference" }), /* @__PURE__ */ h(ContextSelect, { catalog, current: draft, onChange: setDraft, variant: "preference" }), /* @__PURE__ */ h(FastSelect, { catalog, current: draft, onChange: setDraft, variant: "preference" })), catalog.error && /* @__PURE__ */ h("div", { style: row }, /* @__PURE__ */ h("span", { role: "alert", className: "text-body-sm text-danger" }, catalog.error), catalog.signedOut && services.openSetup ? /* @__PURE__ */ h(Button, { size: "sm", onClick: services.openSetup }, "Set up") : /* @__PURE__ */ h(Button, { size: "sm", loading: catalog.loading, onClick: catalog.retry }, "Try again")), /* @__PURE__ */ h("div", { style: stack("var(--space-2)") }, conflicts.includes("instructions") && /* @__PURE__ */ h(Conflict, { field: "instructions", latest, draft, resolve, disabled: saving }), /* @__PURE__ */ h(
       AgentInstructions,
       {
         value: draft.instructions,

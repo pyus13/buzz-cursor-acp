@@ -128,14 +128,51 @@ describe("a mention", () => {
     expect(kit.replies[0]).toMatchObject({ options: { notifyOwner: true } });
   });
 
-  it("starts a new session when instructions change", async () => {
+  it("keeps the session when instructions or memory change, telling it the new ones, as Buzz's Claude does", async () => {
+    const { runtime, cursor, kit } = setup();
+    const run = async (config) => {
+      const message = mention("x", { root: "t", config });
+      await runtime.run(message.delivery);
+      await settle(message);
+    };
+    await run({});
+    await run({ instructions: "New role" });
+    await run({ instructions: "New role" });
+    // Memory changed: Buzz's system prompt does.
+    kit.systemPrompt.mockImplementation(async () => "system: New role\nmemory: likes tests");
+    await run({ instructions: "New role" });
+    expect(cursor.state.sessions.size).toBe(1);
+    const prompts = cursor.state.sessions.get("s1").prompts;
+    expect(prompts[0]).toMatch(/^<buzz-system-prompt>\nsystem\n/);
+    expect(prompts[1]).toMatch(/^<buzz-system-prompt updated="true">\nYour Buzz instructions changed\. These replace the earlier ones in this session:\n\nsystem: New role\n<\/buzz-system-prompt>\n\ncontext/);
+    expect(prompts[2]).toMatch(/^context/);
+    expect(prompts[3]).toMatch(/memory: likes tests/);
+  });
+
+  it("starts a new session in another workspace", async () => {
     const { runtime, cursor } = setup();
-    for (const config of [{}, { instructions: "New role" }]) {
-      const message = mention("x", { config });
+    for (const workspace of ["~/.buzz", "~/elsewhere"]) {
+      const message = mention("x", { root: "t", config: { workspace } });
       await runtime.run(message.delivery);
       await settle(message);
     }
     expect(cursor.state.sessions.size).toBe(2);
+  });
+
+  it("uses each model's largest context or Fast when chosen, and its own defaults otherwise", async () => {
+    const { runtime, cursor } = setup();
+    const run = async (config) => {
+      const message = mention("x", { root: "t", config: { model: "claude-opus-5-5", ...config } });
+      await runtime.run(message.delivery);
+      await settle(message);
+      return cursor.state.sessions.get("s1");
+    };
+    let session = await run({ context: "max", fast: "on" });
+    expect([value(session, "context"), value(session, "fast")]).toEqual(["1m", "true"]);
+    session = await run({});
+    expect([value(session, "context"), value(session, "fast")]).toEqual(["300k", "false"]);
+    const { turns } = await runtime.transcript("agent-1", "c1/t");
+    expect(turns[0].config).toEqual(["Claude Opus 5.5", "Medium thinking", "1M context", "Fast", "Bypass permissions"]);
   });
 
   it("reloads the session in a new process when the permission mode changes", async () => {
@@ -573,7 +610,7 @@ describe("activity and usage", () => {
     expect(turns).toHaveLength(1);
     const [turn] = turns;
     expect(turn).toMatchObject({ channelId: "c1", threadRootId: "t", newSession: true, outcome: "ended" });
-    expect(turn.config).toEqual(["Claude Opus 5.5", "High thinking", "Bypass permissions"]);
+    expect(turn.config).toEqual(["Claude Opus 5.5", "High thinking", "300K context", "Bypass permissions"]);
     expect(turn.items.map((item) => item.type)).toEqual(["system", "prompt", "thought", "tool", "message"]);
     expect(turn.items[1].sections.map((section) => section.tag)).not.toContain("buzz-system-prompt");
     expect(turn.items[3]).toMatchObject({ title: "Read /w/README.md", kind: "read", status: "completed", output: "# Hi" });
@@ -616,6 +653,14 @@ describe("readiness", () => {
       account: { email: "dev@example.com", team: "Example" },
       canSwitch: true,
     });
+  });
+
+  it("reads the account from Cursor's saved settings without running a command", async () => {
+    const files = { "/home/test/.cursor/buzz-acp/cli-config.json": JSON.stringify({ authInfo: { email: "a@b.example", teamName: "T" } }) };
+    const { runtime, cursor } = setup({ files });
+    await runtime.catalog.check();
+    expect(runtime.catalog.snapshot().account).toEqual({ email: "a@b.example", team: "T" });
+    expect(cursor.state.commands).not.toContain("status");
   });
 
   it("asks to sign in, signs in to Cursor, and switches accounts by signing out first", async () => {

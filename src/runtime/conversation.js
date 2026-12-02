@@ -4,7 +4,9 @@
 // session's process stops until it is needed.
 import {
   choicesOf,
+  contextLabel,
   effortLabel,
+  extrasOf,
   errorText,
   nearestLevel,
   observationsOf,
@@ -14,10 +16,12 @@ import {
   streamFailureOf,
   thinkingOf,
   withKind,
+  fingerprint,
   withSystemPrompt,
+  withSystemUpdate,
 } from "../acp/protocol.js";
 import { agentMode, IDLE_MS, MODES, START_TIMEOUT_MS, TITLE } from "../constants.js";
-import { sessionShape } from "../config.js";
+import { sameSession, sessionShape } from "../config.js";
 
 export const STOPPED = Object.freeze({ ok: true, stopped: true });
 /** How long a reset waits for a cancelled turn to end before closing. */
@@ -72,14 +76,14 @@ async function setOption(connection, sessionId, options, id, value) {
     : options.map((item) => (item.id === id ? { ...item, currentValue: value } : item));
 }
 
-/** Sets a session's mode, model and thinking where they differ from
- * `wanted`. A model the session does not offer is left alone, except a
- * synced one, which stops the turn (NIP-AP: never replace a synced setting
- * with a default). A thinking level moves to the model's nearest, so a model
- * change keeps how much it thinks; with none chosen, the model thinks as it
- * does by default (`defaultLevel(model)`). Returns the session's options
- * after. */
-export async function applyOptions(connection, sessionId, configOptions, wanted, defaultLevel = () => undefined) {
+/** Sets a session's mode, model, thinking, context and Fast where they
+ * differ from `wanted`. A model the session does not offer is left alone,
+ * except a synced one, which stops the turn (NIP-AP: never replace a synced
+ * setting with a default). A thinking level moves to the model's nearest, so
+ * a model change keeps how much it thinks. What isn't chosen goes back to
+ * the model's own default (`defaults(model)`), so a session reverts when a
+ * choice is cleared. Returns the session's options after. */
+export async function applyOptions(connection, sessionId, configOptions, wanted, defaults = () => ({})) {
   let options = configOptions;
   for (const category of ["mode", "model"]) {
     const [value, synced] = wanted[category] ?? [];
@@ -92,8 +96,17 @@ export async function applyOptions(connection, sessionId, configOptions, wanted,
     options = await setOption(connection, sessionId, options, option.id, value);
   }
   const model = optionOf(options, "model")?.currentValue;
-  const level = nearestLevel(thinkingOf(options).levels, wanted.thinking?.[0] || defaultLevel(model));
-  for (const [id, value] of Object.entries(level?.set ?? {}))
+  const own = defaults(model) ?? {};
+  const level = nearestLevel(thinkingOf(options).levels, wanted.thinking?.[0] || own.effort);
+  const extras = extrasOf(options);
+  const context = wanted.context?.[0] === "max" ? extras.context?.max : own.context;
+  const fast = wanted.fast?.[0] === "on" ? "true" : wanted.fast?.[0] === "off" ? "false" : own.fast;
+  const set = {
+    ...(level?.set ?? {}),
+    ...(extras.context && context && extras.context.values.includes(context) ? { [extras.context.id]: context } : {}),
+    ...(extras.fast && fast ? { [extras.fast.id]: fast } : {}),
+  };
+  for (const [id, value] of Object.entries(set))
     if (options.find((option) => option.id === id)?.currentValue !== value)
       options = await setOption(connection, sessionId, options, id, value);
   return options;
@@ -112,6 +125,8 @@ export function wantedOptions(delivery, settings, defaults, fallback = {}) {
     model: [model, !delivery.model && Boolean(settings.model) && "model" in synced],
     // A model takes the thinking level asked for, moved to its nearest.
     thinking: [effort],
+    context: [settings.context],
+    fast: [settings.fast],
   };
 }
 
@@ -354,10 +369,17 @@ export class Conversation {
       this.record.sessionId,
       this.options,
       wantedOptions(delivery, settings, this.agent.defaults, fallback),
-      (model) => catalog.defaultLevel(model),
+      (model) => catalog.modelDefaults(model),
     );
     this.mode = settings.mode;
     if (item.stopped) return STOPPED;
+    // Read as each turn starts, as Buzz's Claude does, so a change to the
+    // instructions, memory or team reaches the session.
+    this.system = await this.agent.kit.systemPrompt(delivery, {
+      scope: settings.scope,
+      cwd: await this.agent.workspace(settings),
+      instructions: settings.instructions,
+    });
     const before = this.record.cursor;
     const prompt = await this.agent.kit.turnPrompt(delivery, conversation, this.cursorOption());
     if (item.stopped) {
@@ -368,13 +390,16 @@ export class Conversation {
     const { connection } = this;
     const fresh = Boolean(this.fresh);
     const summary = fresh ? this.record.summary : undefined;
+    const seen = this.record.system;
+    const system = this.system ? fingerprint(this.system) : undefined;
+    const changed = !fresh && Boolean(system) && seen !== system;
     turn.record = await this.agent.transcripts.begin(this.agent.key, this.key, {
       sessionId: this.record.sessionId,
       newSession: fresh,
       channelId: conversation.channel,
       root: conversation.root,
       delivery,
-      system: fresh ? this.system : undefined,
+      system: fresh || changed ? this.system : undefined,
       prompt: withSummary(prompt.text, summary),
       config: this.configLabels(),
     });
@@ -390,11 +415,14 @@ export class Conversation {
       const text = turnText(withSummary(prompt.text, summary), settings.mode);
       turn.request = connection.request("session/prompt", {
         sessionId: this.record.sessionId,
-        prompt: [{ type: "text", text: fresh ? withSystemPrompt(text, this.system) : text }],
+        prompt: [
+          { type: "text", text: fresh ? withSystemPrompt(text, this.system) : changed ? withSystemUpdate(text, this.system) : text },
+        ],
       });
       // Saved once sent: the session has been shown it.
       this.record.cursor = prompt.cursor;
       if (summary) delete this.record.summary;
+      if (system) this.record.system = system;
       this.save();
       delivery.acknowledged?.();
       let answer = await this.settle(turn, conversation);
@@ -417,6 +445,7 @@ export class Conversation {
         if (this.record) {
           this.record.cursor = before;
           if (summary) this.record.summary = summary;
+          this.record.system = seen;
         }
         // A new session that never saw its first prompt shows it the system
         // prompt next time.
@@ -454,8 +483,15 @@ export class Conversation {
     const model = optionOf(this.options, "model");
     const modelName = choicesOf(model?.options).find((choice) => choice.value === model?.currentValue)?.name;
     const thinking = thinkingOf(this.options).current;
+    const { context, fast } = extrasOf(this.options);
     const mode = MODES.find(([id]) => id === this.mode)?.[1];
-    return [modelName, thinking && `${effortLabel(thinking)} thinking`, mode].filter(Boolean);
+    return [
+      modelName,
+      thinking && `${effortLabel(thinking)} thinking`,
+      context?.current && `${contextLabel(context.current)} context`,
+      fast?.current === "true" && "Fast",
+      mode,
+    ].filter(Boolean);
   }
 
   // --- the Cursor session
@@ -470,13 +506,15 @@ export class Conversation {
     this.mode = settings.mode;
     this.handler = this.agent.tools(agentHandle, conversation, cwd);
     const shape = sessionShape(settings);
-    if (this.live && this.connection && !this.connection.closed && this.record?.shape === shape && this.connection.mode === settings.mode) {
+    const same = this.record?.shape === undefined || sameSession(this.record.shape, shape);
+    if (this.live && this.connection && !this.connection.closed && same && this.connection.mode === settings.mode) {
+      this.record.shape = shape;
       this.agent.opened(this); // Most recently used.
       return;
     }
     await this.close();
-    // Other instructions or another workspace shape a new session.
-    if (this.record?.shape !== undefined && this.record.shape !== shape) this.forget();
+    // Another workspace or scope is another session.
+    if (!same) this.forget();
     await this.agent.makeRoom(this);
     // Counted from now, so opens running at once share the budget.
     this.agent.opened(this);
@@ -507,11 +545,6 @@ export class Conversation {
     // Buzz stops a server whose token another program used: reopen next turn.
     void mcp.closed?.then(() => {
       if (this.mcp === mcp) this.lose();
-    });
-    this.system = await this.agent.kit.systemPrompt(delivery, {
-      scope: settings.scope,
-      cwd,
-      instructions: settings.instructions,
     });
     const params = sessionParams(cwd, mcp);
     let opened;

@@ -5,7 +5,7 @@ import { errorText } from "../acp/protocol.js";
 import { MODES, SCOPES } from "../constants.js";
 import { readConfig } from "../config.js";
 import { AgentInstructions, Button, Field, Input, row, SaveButton, SettingsGroup, stack } from "./controls.jsx";
-import { ModelSelect, ThinkingSelect, useCatalog } from "./models.jsx";
+import { ContextSelect, FastSelect, ModelSelect, ThinkingSelect, useCatalog } from "./models.jsx";
 import { Fragment, h, useEffect, useId, useRef, useState } from "./react.js";
 import { Select } from "./select.jsx";
 import { services } from "./services.js";
@@ -14,6 +14,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const LABELS = {
   model: "Model",
   effort: "Thinking",
+  context: "Context",
+  fast: "Fast",
   instructions: "Instructions",
   workspace: "Workspace",
   scope: "Sessions",
@@ -24,7 +26,11 @@ const shown = (key, value) =>
     ? SCOPES.find(([id]) => id === value)?.[1]
     : key === "mode"
       ? MODES.find(([id]) => id === value)?.[1]
-      : value || (key === "instructions" ? "No instructions" : "Default");
+      : key === "context"
+        ? value === "max" ? "Largest" : "Default"
+        : key === "fast"
+          ? value === "on" ? "On" : value === "off" ? "Off" : "Default"
+          : value || (key === "instructions" ? "No instructions" : "Default");
 
 /** A draft of the agent's settings that follows saves made elsewhere, as
  * Buzz's own harnesses' do: a field not edited here takes the newly saved value,
@@ -136,13 +142,15 @@ export function SettingsTab({ agent, save, settingsHost, settingsSection, settin
       )}
       {settingsSection !== "runtime" && (
         <>
-          {["model", "effort"].filter((field) => conflicts.includes(field)).map((field) => (
+          {["model", "effort", "context", "fast"].filter((field) => conflicts.includes(field)).map((field) => (
             <Conflict key={field} field={field} latest={latest} draft={draft} resolve={resolve} disabled={saving} />
           ))}
           <SettingsGroup>
             {settingsHost?.typeControl?.(configChanged) ?? null}
             <ModelSelect catalog={catalog} current={draft} onChange={setDraft} variant="preference" align="start" />
             <ThinkingSelect catalog={catalog} current={draft} onChange={setDraft} variant="preference" />
+            <ContextSelect catalog={catalog} current={draft} onChange={setDraft} variant="preference" />
+            <FastSelect catalog={catalog} current={draft} onChange={setDraft} variant="preference" />
           </SettingsGroup>
           {catalog.error && (
             <div style={row}>

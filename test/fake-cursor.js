@@ -17,7 +17,14 @@ const level = (values, current, id = "effort") => ({
 /** Each model's options, at their defaults. */
 const MODELS = {
   "auto-smart": { name: "Auto", params: () => [] },
-  "claude-opus-5-5": { name: "Claude Opus 5.5", params: () => [level(["low", "medium", "high", "xhigh", "max"], "medium")] },
+  "claude-opus-5-5": {
+    name: "Claude Opus 5.5",
+    params: () => [
+      { id: "context", name: "Context", category: "model_config", type: "select", currentValue: "300k", options: [{ value: "300k", name: "300K" }, { value: "1m", name: "1M" }] },
+      level(["low", "medium", "high", "xhigh", "max"], "medium"),
+      { id: "fast", name: "Fast", category: "model_config", type: "select", currentValue: "false", options: [{ value: "false", name: "Off" }, { value: "true", name: "Fast" }] },
+    ],
+  },
   "gpt-5.5": { name: "GPT-5.5", params: () => [level(["none", "low", "medium", "high", "extra-high"], "medium", "reasoning")] },
   "claude-opus-4-8": {
     name: "Claude Opus 4.8",

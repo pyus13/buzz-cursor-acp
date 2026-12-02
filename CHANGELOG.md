@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0
+
+- **Context and Fast in Settings.** Every model with a larger context window
+  (1M on most) or Cursor's Fast mode now offers them, below Thinking.
+  Default keeps the model's own: 300K context on most, and Cursor's Fast
+  default. Each turn's transcript says which it ran with.
+- **Sessions keep going when instructions or memory change,** as in Buzz's
+  Claude. The session carries on with its history, and its next message
+  brings the new instructions. Before, other instructions started a new
+  session and lost the conversation's context. Another workspace or session
+  scope still starts a new one.
+- **Agent setup shows the account at once,** from Cursor's saved settings,
+  instead of waiting on `cursor-agent status`, which can take longer than
+  Buzz lets a command run on a busy computer.
+- **Hooks can tell agents apart.** Cursor runs your own Cursor and Claude Code
+  hooks on every tool call an agent makes. Agent processes now set
+  `BUZZ_CURSOR_AGENT=1`, so a hook meant for your own sessions, such as a
+  status or notification hook, can exit at once for agents.
+
 ## 1.0.1
 
 - **A turn Cursor goes silent in now ends.** Cursor's CLI can stop mid-turn

@@ -86,7 +86,9 @@ export class AcpConnection {
         cwd,
         args,
         // Settings and data (per-workspace state) apart from the person's own.
-        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir },
+        // BUZZ_CURSOR_AGENT lets the person's own Cursor and Claude Code hooks
+        // tell an agent's tool calls from their own sessions' and skip them.
+        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir, BUZZ_CURSOR_AGENT: "1" },
         ...(agent ? { agentCredential: true } : {}),
         onStdout: (data) => {
           buffer += data;

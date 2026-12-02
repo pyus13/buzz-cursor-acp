@@ -50,6 +50,7 @@ every model Cursor gives you: Claude, GPT, Gemini, Grok, Composer and the rest.
 | Setting | What it does |
 |---|---|
 | **Model**, **Thinking** | Every model Cursor offers you, and each one's thinking levels. *Default* follows Settings → Agent setup, else Cursor's Auto. |
+| **Context**, **Fast** | For models that offer them: the larger context window (1M on most), and Cursor's Fast mode. *Default* keeps the model's own. |
 | **Instructions** | What the agent does. Starts each Cursor session, with Buzz's own instructions. |
 | **Workspace** | The folder Cursor works in. Default `~/.buzz`. |
 | **Sessions** | One Cursor session per thread, or per channel. |
@@ -124,7 +125,16 @@ GitHub installs need no build. Edit `src/`, never the bundle.
   Cursor for 10 minutes (60 while a tool runs) is ended and reported; the next message carries on.
 - **Buzz's instructions start each session.** Cursor's ACP server can't add to its own system
   prompt, so Buzz's system prompt goes before a new session's first message, where it stays in
-  the session's history.
+  the session's history. When the instructions or memory change, the session carries on, as in
+  Buzz's Claude, and its next message brings the new ones.
+- **Your hooks.** Cursor runs your own Cursor hooks (`~/.cursor/hooks.json`) and Claude Code hooks
+  (`~/.claude/settings.json`) on every tool call an agent makes, which adds their run time to each
+  step. Agent processes set `BUZZ_CURSOR_AGENT=1`, so a hook meant for your own sessions can skip
+  agents by exiting at once when it's set:
+
+  ```sh
+  [ -n "$BUZZ_CURSOR_AGENT" ] && exit 0
+  ```
 - **Compact.** Cursor has no `/compact` over ACP: Compact asks the session for a summary, and the
   next message starts a new session from it. Cursor also summarizes by itself when its context
   fills.
