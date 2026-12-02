@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1
+
+- **A turn Cursor goes silent in now ends.** Cursor's CLI can stop mid-turn
+  without an error, which left the conversation busy for good: every message
+  after it was steered into the dead turn and got no answer. A turn with no
+  word from Cursor for 10 minutes (60 while a tool such as a build runs) is
+  now ended and reported, and the next message carries on in the same
+  session. Watch and timer turns too.
+- **Your own MCP servers stay out of agent sessions.** Cursor loaded every
+  server in `~/.cursor/mcp.json` into each agent process, starting them and
+  sending all their tools with every model request. Each request is now
+  1 to 2 seconds faster, and agents use Buzz's tools. Your own Cursor setup
+  is unchanged: the plugin keeps Cursor's data for agents in
+  `~/.cursor/buzz-acp` and lists your servers as disabled there.
+
 ## 1.0.0
 
 The first release: Buzz agents on Cursor's CLI, run as an Agent Client

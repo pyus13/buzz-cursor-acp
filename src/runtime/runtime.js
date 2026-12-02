@@ -1,5 +1,6 @@
 // Every agent of this type that runs on this device, and what Buzz asks of
 // them: turns, session controls, session lists and models.
+import { QuietMcp } from "../acp/mcp.js";
 import { MAX_LIVE_SESSIONS } from "../constants.js";
 import { readConfig } from "../config.js";
 import { AgentRuntime } from "./agent.js";
@@ -26,6 +27,8 @@ export class Runtime {
     this.catalog = new Catalog(host, () => this.notify());
     this.transcripts = new TranscriptStore(agents.storage, typeKey);
     this.usage = new UsageBook(agents.storage, typeKey);
+    /** Keeps the person's own MCP servers out of agent sessions. */
+    this.quietMcp = new QuietMcp();
   }
 
   agent(key) {

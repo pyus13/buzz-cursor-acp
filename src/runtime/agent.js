@@ -5,7 +5,7 @@ import { AcpConnection } from "../acp/connection.js";
 import { errorText, observationsOf, optionOf, stepOf, withKind, withSystemPrompt } from "../acp/protocol.js";
 import { START_TIMEOUT_MS, TITLE } from "../constants.js";
 import { readConfig } from "../config.js";
-import { applyOptions, Conversation, outcomeOf, sessionParams, turnText, wantedOptions } from "./conversation.js";
+import { applyOptions, Conversation, outcomeOf, sessionParams, SILENCE_MS, TOOL_SILENCE_MS, turnText, wantedOptions } from "./conversation.js";
 
 const REMOVED = "This agent was removed";
 
@@ -70,6 +70,7 @@ export class AgentRuntime {
       mode: settings.mode,
       permissionMode,
       onDeclined,
+      quiet: this.runtime.quietMcp,
     });
     if (this.disposed) {
       void connection.stop();
@@ -193,7 +194,9 @@ export class AgentRuntime {
     let mcp;
     let sessionId;
     let unsubscribe;
+    let silence;
     const kinds = new Map();
+    const heard = { at: Date.now(), running: new Set(), stalled: undefined };
     try {
       connection = await this.start(agentHandle, settings, { permissionMode: () => settings.mode });
       this.standalone.add(connection);
@@ -205,6 +208,11 @@ export class AgentRuntime {
       sessionId = created.sessionId;
       let last = "";
       unsubscribe = connection.onSession(sessionId, (update) => {
+        heard.at = Date.now();
+        if (typeof update.toolCallId === "string") {
+          if (update.status === "completed" || update.status === "failed") heard.running.delete(update.toolCallId);
+          else if (update.sessionUpdate === "tool_call" || update.status === "in_progress") heard.running.add(update.toolCallId);
+        }
         const step = stepOf(withKind(update, kinds));
         const label = step && `${step.tool}\u0000${step.target ?? ""}`;
         if (!step || label === last) return;
@@ -225,6 +233,15 @@ export class AgentRuntime {
       if (signal.aborted) return { ok: false, error: "The turn was stopped before it started" };
       const cancel = () => connection.notify("session/cancel", { sessionId });
       signal.addEventListener("abort", cancel, { once: true });
+      // Ended if Cursor goes silent, as a conversation's turn is.
+      heard.at = Date.now();
+      silence = setInterval(() => {
+        const limit = heard.running.size ? TOOL_SILENCE_MS : SILENCE_MS;
+        if (heard.stalled || Date.now() - heard.at < limit) return;
+        heard.stalled = `Cursor stopped responding: nothing for ${Math.round(limit / 60_000)} minutes, so the turn was ended.`;
+        cancel();
+        setTimeout(() => void connection.stop(), 15_000);
+      }, 30_000);
       try {
         const answer = await connection.request("session/prompt", {
           sessionId,
@@ -233,13 +250,15 @@ export class AgentRuntime {
         const model = optionOf(options, "model")?.currentValue;
         void this.recordUsage({ sessionId, wake: key, observations: observationsOf(answer, model) });
         const outcome = outcomeOf(answer?.stopReason);
+        if (heard.stalled) return { ok: false, error: heard.stalled };
         return outcome.stopped ? { ok: false, error: "The turn was stopped" } : { ok: outcome.ok, ...(outcome.error && { error: outcome.error }) };
       } finally {
         signal.removeEventListener("abort", cancel);
       }
     } catch (error) {
-      return { ok: false, error: errorText(error) };
+      return { ok: false, error: heard.stalled ?? errorText(error) };
     } finally {
+      clearInterval(silence);
       unsubscribe?.();
       if (connection) this.standalone.delete(connection);
       void mcp?.close().catch(() => {});

@@ -217,15 +217,34 @@ export function fakeCursor(script = {}) {
   return { spawn, state, hanging, runCommand };
 }
 
-export function fakeHostFor(cursor) {
+export function fakeHostFor(cursor, { files = {} } = {}) {
   const servers = [];
+  /** What the `save-mcp-disabled` process saved, by workspace key. */
+  const saved = [];
   return {
     servers,
-    spawn: cursor.spawn,
+    saved,
+    files,
+    spawn: async (id, options) => {
+      if (id !== "save-mcp-disabled") return cursor.spawn(id, options);
+      let exit;
+      const exited = new Promise((resolve) => (exit = resolve));
+      return {
+        exited,
+        write: async () => {},
+        end: async (data) => {
+          saved.push({ key: options.args[0], names: JSON.parse(data) });
+          exit(0);
+        },
+        kill: async () => exit(null),
+      };
+    },
     runCommand: cursor.runCommand,
     resolveDirectory: async (path) => path.replace(/^~/, "/home/test"),
-    readFile: async () => {
-      throw new Error("not found");
+    readFile: async (path) => {
+      const full = path.replace(/^~/, "/home/test");
+      if (full in files) return new TextEncoder().encode(files[full]);
+      throw new Error("No such file");
     },
     serveMcp: async (handler) => {
       let close;

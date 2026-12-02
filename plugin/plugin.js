@@ -1,4 +1,4 @@
-// Cursor (ACP) for Buzz 1.0.0. Built from src/ by scripts/build.mjs; edit the sources, not this file.
+// Cursor (ACP) for Buzz 1.0.1. Built from src/ by scripts/build.mjs; edit the sources, not this file.
 
 // src/constants.js
 var TYPE_ID = "cursor-acp";
@@ -91,6 +91,62 @@ function describeMigration(saved) {
     { id: "permissions", label: "Permissions", isOverride: mode !== DEFAULTS.mode }
   ];
 }
+
+// src/acp/mcp.js
+var SAVE_PROCESS = "save-mcp-disabled";
+var USER_CONFIG = "~/.cursor/mcp.json";
+var BUZZ = "buzz";
+var MAX_DEPTH = 64;
+var projectKey = (path) => path.replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+var exists = (host, path) => host.readFile(path).then(
+  () => true,
+  () => false
+);
+async function projectRoot(host, cwd) {
+  let dir = cwd.replace(/\/+$/, "") || "/";
+  for (let depth = 0; depth < MAX_DEPTH; depth += 1) {
+    if (await exists(host, `${dir}/.git/HEAD`) || await exists(host, `${dir}/.git`)) return dir;
+    const parent = dir.slice(0, dir.lastIndexOf("/")) || "/";
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return cwd;
+}
+async function userServers(host) {
+  let text;
+  try {
+    text = new TextDecoder().decode(await host.readFile(USER_CONFIG));
+  } catch {
+    return [];
+  }
+  try {
+    const servers = JSON.parse(text)?.mcpServers;
+    return servers && typeof servers === "object" ? Object.keys(servers).filter((name) => name !== BUZZ).sort() : [];
+  } catch {
+    return [];
+  }
+}
+var QuietMcp = class {
+  constructor() {
+    this.saved = /* @__PURE__ */ new Map();
+  }
+  async apply(host, cwd) {
+    if (typeof host.readFile !== "function" || typeof host.spawn !== "function") return;
+    try {
+      const names = await userServers(host);
+      const key = projectKey(await projectRoot(host, cwd));
+      const content = `${JSON.stringify(names, null, 2)}
+`;
+      if (!key || this.saved.get(key) === content) return;
+      const saver = await host.spawn(SAVE_PROCESS, { args: [key] });
+      await saver.end(content);
+      if (await saver.exited !== 0) throw new Error("the list could not be saved");
+      this.saved.set(key, content);
+    } catch (error) {
+      console.warn("cursor-acp: could not keep your own MCP servers out of agent sessions", error);
+    }
+  }
+};
 
 // src/acp/protocol.js
 var EVENT = "buzz-event";
@@ -274,19 +330,21 @@ function promptSections(text) {
 }
 
 // src/acp/connection.js
-var CLIENT_INFO = { name: "buzz-cursor-acp", version: true ? "1.0.0" : "dev" };
+var CLIENT_INFO = { name: "buzz-cursor-acp", version: true ? "1.0.1" : "dev" };
 var CONFIG_DIR = "~/.cursor/buzz-acp";
 var modeArgs = (mode) => mode === "bypassPermissions" ? ["--force"] : mode === "auto" ? ["--auto-review"] : [];
 var AcpConnection = class _AcpConnection {
   /** Starts Cursor's CLI in `cwd` and completes the ACP handshake. With an
    * `agent`, the process carries a Buzz credential that acts as that agent,
    * so `buzz` commands Cursor runs reach the community as it. `mode` is the
-   * Buzz permission mode it runs in, for its whole life. */
-  static async start(host, { cwd, agent, mode, permissionMode, onStderr, onDeclined } = {}) {
+   * Buzz permission mode it runs in, for its whole life. With `quiet` (a
+   * `QuietMcp`), the person's own MCP servers stay out of its sessions. */
+  static async start(host, { cwd, agent, mode, permissionMode, onStderr, onDeclined, quiet } = {}) {
     const connection = new _AcpConnection(permissionMode, onStderr, onDeclined);
     connection.mode = mode;
     try {
       const configDir = await host.resolveDirectory(CONFIG_DIR);
+      await quiet?.apply(host, cwd);
       await connection.spawn(host, cwd, agent, [...modeArgs(mode), "acp"], configDir);
       if (agent && typeof connection.process.actAs === "function")
         await connection.process.actAs({ pubkey: agent.pubkey, relay: agent.relay }).catch((error) => {
@@ -335,7 +393,8 @@ var AcpConnection = class _AcpConnection {
       this.process = await host.spawn(PROCESS, {
         cwd,
         args,
-        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir },
+        // Settings and data (per-workspace state) apart from the person's own.
+        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir },
         ...agent ? { agentCredential: true } : {},
         onStdout: (data) => {
           buffer += data;
@@ -485,6 +544,10 @@ var STOPPED = Object.freeze({ ok: true, stopped: true });
 var SETTLE_MS = 5e3;
 var FAILURE_GRACE_MS = 6e4;
 var CANCEL_GRACE_MS = 15e3;
+var SILENCE_MS = 10 * 6e4;
+var TOOL_SILENCE_MS = 60 * 6e4;
+var SILENCE_CHECK_MS = 3e4;
+var minutes = (ms) => Math.round(ms / 6e4);
 var EVENT_ID = /\b[0-9a-f]{64}\b/;
 var MESSAGE_TOOLS = /* @__PURE__ */ new Set(["send", "reply_in_subthread"]);
 var PLAN_NOTE = `<plan-mode>
@@ -568,12 +631,17 @@ var Turn = class {
     this.declined = false;
     this.said = "";
     this.failure = void 0;
+    this.stalled = false;
     this.watchdog = void 0;
+    this.heard = Date.now();
+    this.running = /* @__PURE__ */ new Set();
+    this.silence = void 0;
     this.request = void 0;
     this.record = void 0;
     this.done = new Promise((resolve) => {
       this.finish = (result) => {
         clearTimeout(this.watchdog);
+        clearInterval(this.silence);
         resolve(result);
       };
     });
@@ -663,6 +731,7 @@ var Conversation = class {
       sessionId: this.record.sessionId,
       prompt: [{ type: "text", text }]
     });
+    turn.heard = Date.now();
     this.record.cursor = prompt.cursor;
     this.save();
     turn.record?.prompt(delivery, text, true);
@@ -756,6 +825,7 @@ var Conversation = class {
     });
     this.fresh = false;
     this.turn = turn;
+    this.listen(turn);
     this.starting = void 0;
     this.agent.changed();
     let result;
@@ -780,7 +850,7 @@ var Conversation = class {
         answer = await this.settle(turn, conversation);
       }
       result = outcomeOf(answer?.stopReason);
-      if (turn.failure && !turn.posted && result.stopped) result = { ok: false, error: turn.failure };
+      if (turn.failure && (turn.stalled || !turn.posted) && result.stopped) result = { ok: false, error: turn.failure };
     } catch (error) {
       if (!turn.updated) {
         prompt.restore();
@@ -929,9 +999,14 @@ var Conversation = class {
     const update = withKind(raw, this.kinds);
     const turn = this.turn;
     if (!turn) return;
+    turn.heard = Date.now();
     turn.record?.update(update);
     if (AMBIENT.has(update.sessionUpdate)) return;
     turn.updated = true;
+    if (typeof update.toolCallId === "string") {
+      if (update.status === "completed" || update.status === "failed") turn.running.delete(update.toolCallId);
+      else if (update.sessionUpdate === "tool_call" || update.status === "in_progress") turn.running.add(update.toolCallId);
+    }
     if (update.sessionUpdate === "session_info_update") {
       if (typeof update.title === "string" && update.title && !turn.named) {
         turn.named = true;
@@ -952,16 +1027,32 @@ var Conversation = class {
     turn.latest?.step?.(step.tool, step.target);
   }
   /** Cursor said its connection failed, and such a turn may never end: if it
-   * hasn't soon, it is cancelled, and then its process stopped. */
+   * hasn't soon, it is ended. */
   watch(turn, failure) {
     turn.failure = failure;
+    turn.watchdog = setTimeout(() => this.abandon(turn), FAILURE_GRACE_MS);
+  }
+  /** Ends a turn Cursor went silent in: Cursor's CLI can stop mid-turn
+   * without an error, and the conversation would stay busy for good. */
+  listen(turn) {
+    turn.heard = Date.now();
+    turn.silence = setInterval(() => {
+      if (this.turn !== turn) return clearInterval(turn.silence);
+      const limit = turn.running.size ? TOOL_SILENCE_MS : SILENCE_MS;
+      if (turn.stalled || Date.now() - turn.heard < limit) return;
+      turn.stalled = true;
+      turn.failure = `Cursor stopped responding: nothing for ${minutes(limit)} minutes${turn.running.size ? " while a tool ran" : ""}, so the turn was ended. Mention the agent to carry on in the same session.`;
+      clearTimeout(turn.watchdog);
+      this.abandon(turn);
+    }, SILENCE_CHECK_MS);
+  }
+  /** Cancels the turn, and stops its process if that doesn't end it. */
+  abandon(turn) {
+    if (this.turn !== turn || !this.connection) return;
+    this.connection.notify("session/cancel", { sessionId: this.record?.sessionId });
     turn.watchdog = setTimeout(() => {
-      if (this.turn !== turn || !this.connection) return;
-      this.connection.notify("session/cancel", { sessionId: this.record?.sessionId });
-      turn.watchdog = setTimeout(() => {
-        if (this.turn === turn) this.lose();
-      }, CANCEL_GRACE_MS);
-    }, FAILURE_GRACE_MS);
+      if (this.turn === turn) this.lose();
+    }, CANCEL_GRACE_MS);
   }
   /** The session can't be used as it is: its process stops, and the next
    * turn reloads the session in a new one. */
@@ -1052,6 +1143,7 @@ var Conversation = class {
     });
     turn.record.status("Compacting the session to free context.");
     this.turn = turn;
+    this.listen(turn);
     this.agent.changed();
     try {
       turn.request = this.connection.request("session/prompt", {
@@ -1145,7 +1237,8 @@ var AgentRuntime = class {
       agent: agentHandle,
       mode: settings.mode,
       permissionMode,
-      onDeclined
+      onDeclined,
+      quiet: this.runtime.quietMcp
     });
     if (this.disposed) {
       void connection.stop();
@@ -1245,7 +1338,9 @@ var AgentRuntime = class {
     let mcp;
     let sessionId;
     let unsubscribe;
+    let silence;
     const kinds = /* @__PURE__ */ new Map();
+    const heard = { at: Date.now(), running: /* @__PURE__ */ new Set(), stalled: void 0 };
     try {
       connection = await this.start(agentHandle, settings, { permissionMode: () => settings.mode });
       this.standalone.add(connection);
@@ -1257,6 +1352,11 @@ var AgentRuntime = class {
       sessionId = created.sessionId;
       let last = "";
       unsubscribe = connection.onSession(sessionId, (update) => {
+        heard.at = Date.now();
+        if (typeof update.toolCallId === "string") {
+          if (update.status === "completed" || update.status === "failed") heard.running.delete(update.toolCallId);
+          else if (update.sessionUpdate === "tool_call" || update.status === "in_progress") heard.running.add(update.toolCallId);
+        }
         const step = stepOf(withKind(update, kinds));
         const label = step && `${step.tool}\0${step.target ?? ""}`;
         if (!step || label === last) return;
@@ -1277,6 +1377,14 @@ var AgentRuntime = class {
       if (signal.aborted) return { ok: false, error: "The turn was stopped before it started" };
       const cancel = () => connection.notify("session/cancel", { sessionId });
       signal.addEventListener("abort", cancel, { once: true });
+      heard.at = Date.now();
+      silence = setInterval(() => {
+        const limit = heard.running.size ? TOOL_SILENCE_MS : SILENCE_MS;
+        if (heard.stalled || Date.now() - heard.at < limit) return;
+        heard.stalled = `Cursor stopped responding: nothing for ${Math.round(limit / 6e4)} minutes, so the turn was ended.`;
+        cancel();
+        setTimeout(() => void connection.stop(), 15e3);
+      }, 3e4);
       try {
         const answer = await connection.request("session/prompt", {
           sessionId,
@@ -1285,13 +1393,15 @@ var AgentRuntime = class {
         const model = optionOf(options, "model")?.currentValue;
         void this.recordUsage({ sessionId, wake: key, observations: observationsOf(answer, model) });
         const outcome = outcomeOf(answer?.stopReason);
+        if (heard.stalled) return { ok: false, error: heard.stalled };
         return outcome.stopped ? { ok: false, error: "The turn was stopped" } : { ok: outcome.ok, ...outcome.error && { error: outcome.error } };
       } finally {
         signal.removeEventListener("abort", cancel);
       }
     } catch (error) {
-      return { ok: false, error: errorText(error) };
+      return { ok: false, error: heard.stalled ?? errorText(error) };
     } finally {
+      clearInterval(silence);
       unsubscribe?.();
       if (connection) this.standalone.delete(connection);
       void mcp?.close().catch(() => {
@@ -1919,6 +2029,7 @@ var Runtime = class {
     this.catalog = new Catalog(host, () => this.notify());
     this.transcripts = new TranscriptStore(agents.storage, typeKey);
     this.usage = new UsageBook(agents.storage, typeKey);
+    this.quietMcp = new QuietMcp();
   }
   agent(key) {
     let agent = this.agents.get(key);

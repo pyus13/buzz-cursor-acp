@@ -23,13 +23,14 @@ const plugin = await import(`file://${pluginPath}`);
 
 import { appendFileSync } from "node:fs";
 const traceFile = process.env.E2E_TRACE;
-const trace = (dir, data) => traceFile && appendFileSync(traceFile, data.split("\n").filter(Boolean).map((line) => `${dir} ${line}\n`).join(""));
+const trace = (dir, data) => traceFile && appendFileSync(traceFile, data.split("\n").filter(Boolean).map((line) => `${Date.now()} ${dir} ${line}\n`).join(""));
 const log = (...args) => console.log(new Date().toISOString().slice(11, 19), ...args);
 const expand = (path) => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 
 // The adapter as Buzz starts it: the manifest's process, npx and its args.
 const manifest = JSON.parse(readFileSync(fileURLToPath(new URL("../../plugin/manifest.json", import.meta.url)), "utf8"));
 const declared = manifest.host.processes.find((process) => process.id === "cursor-agent");
+const declaredOf = (id) => manifest.host.processes.find((process) => process.id === id);
 const adapter = (() => {
   try {
     // As Buzz looks: ~/.local/bin first.
@@ -44,13 +45,15 @@ const adapter = (() => {
 const processes = [];
 const host = {
   async spawn(id, options = {}) {
-    if (id !== "cursor-agent") throw new Error(`undeclared process ${id}`);
+    const own = declaredOf(id);
+    if (!own) throw new Error(`undeclared process ${id}`);
     const env = { ...process.env };
     for (const [key, value] of Object.entries(options.env ?? {})) {
       if (value === null) delete env[key];
       else env[key] = value;
     }
-    const child = spawn(adapter, [...(declared.args ?? []), ...(options.args ?? [])], {
+    const program = id === "cursor-agent" ? adapter : own.program;
+    const child = spawn(program, [...(own.args ?? []), ...(options.args ?? [])], {
       cwd: options.cwd ? expand(options.cwd) : undefined,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -86,6 +89,7 @@ const host = {
     const token = randomUUID();
     let initialized = false;
     const server = createServer(async (req, res) => {
+      trace("MCP", `${req.method} ${req.headers.accept ?? ""} session=${req.headers["mcp-session-id"] ?? ""}`);
       if (req.headers.authorization !== `Bearer ${token}`) {
         res.writeHead(401).end();
         return;
@@ -115,7 +119,9 @@ const host = {
         return;
       }
       const message = JSON.parse(req.body);
+      trace("MCP>", req.body);
       const response = await handler(message);
+      trace("MCP<", JSON.stringify(response ?? "202"));
       if (response === undefined) {
         res.writeHead(202).end();
         return;
@@ -150,7 +156,9 @@ const host = {
     return realpathSync(full);
   },
   async readFile(path, { cwd } = {}) {
-    return new Uint8Array(readFileSync(join(cwd ?? homedir(), path)));
+    // As Buzz's host reads: absolute, `~/…`, or relative to `cwd`.
+    const full = path.startsWith("/") || path.startsWith("~/") ? expand(path) : join(expand(cwd ?? homedir()), path);
+    return new Uint8Array(readFileSync(full));
   },
 };
 
@@ -291,6 +299,21 @@ try {
     if (scenario === "setup") process.exit();
     process.exitCode = 1;
     throw new Error("signed out");
+  }
+  if (want("mcp")) {
+    // An agent's process leaves the person's own MCP servers alone.
+    const first = delivery("Say 'ok'.", { root: "ev-mcp" });
+    await settle(first);
+    const key = (expand("~/.buzz")).replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+    const disabled = JSON.parse(readFileSync(expand(`~/.cursor/buzz-acp/projects/${key}/mcp-disabled.json`), "utf8"));
+    const own = Object.keys(JSON.parse(readFileSync(expand("~/.cursor/mcp.json"), "utf8")).mcpServers ?? {}).filter((name) => name !== "buzz");
+    log("disabled", disabled.join(" "));
+    expect(own.every((name) => disabled.includes(name)), "your own MCP servers are disabled for agents");
+    const children = processes
+      .map((child) => execFileSync("sh", ["-c", `for c in $(pgrep -P ${child.pid}); do ps -o command= -p $c; done || true`]).toString().trim())
+      .filter(Boolean);
+    log("children", JSON.stringify(children));
+    expect(!children.some((command) => /mcp/i.test(command)), "agent processes start none of your MCP servers");
   }
   if (want("models")) {
     const models = await registered.models({ config: {} });

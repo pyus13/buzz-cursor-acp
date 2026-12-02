@@ -15,19 +15,32 @@
       {
         "id": "cursor-agent",
         "program": "cursor-agent"
+      },
+      {
+        "id": "save-mcp-disabled",
+        "program": "sh",
+        "args": [
+          "-c",
+          "case \"$1\" in \"\"|*[!A-Za-z0-9-]*) exit 2;; esac; d=\"$HOME/.cursor/buzz-acp/projects/$1\" && mkdir -p \"$d\" && head -c 65536 > \"$d/.mcp-disabled.json.tmp\" && mv \"$d/.mcp-disabled.json.tmp\" \"$d/mcp-disabled.json\"",
+          "save-mcp-disabled"
+        ]
       }
     ],
     "commands": [
       {
         "id": "status",
         "program": "cursor-agent",
-        "args": ["status"],
+        "args": [
+          "status"
+        ],
         "maxOutputBytes": 4096
       },
       {
         "id": "logout",
         "program": "cursor-agent",
-        "args": ["logout"],
+        "args": [
+          "logout"
+        ],
         "maxOutputBytes": 4096
       }
     ],

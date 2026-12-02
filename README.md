@@ -61,6 +61,7 @@ every model Cursor gives you: Claude, GPT, Gemini, Grok, Composer and the rest.
 |---|---|
 | *needs Cursor's CLI* | Run the install command above, then **Check again** in Settings → Agent setup. |
 | *Sign in to Cursor* | Press **Sign in to Cursor** in Settings → Agent setup, or run `cursor-agent login`. |
+| *Cursor stopped responding* | Cursor's CLI went silent mid-turn and the turn was ended. Mention the agent again; it carries on in the same session. |
 | *Cursor lost its connection mid-turn* | Cursor's connection to its servers failed during the turn. Mention the agent again. |
 | *could not finish: …* | The text after the colon is Cursor's own error, such as a used-up plan. |
 
@@ -115,8 +116,12 @@ GitHub installs need no build. Edit `src/`, never the bundle.
   session.
 - **Its own Cursor settings.** Cursor saves each model change as its default, so the plugin gives
   Cursor its own settings folder, `~/.cursor/buzz-acp`, and agents never change your terminal's
-  model. Your sign-in, in the system keychain, is shared. Your own `~/.cursor` MCP servers and
-  settings don't load for agents; a project's `.cursor/` rules and `AGENTS.md` in the workspace do.
+  model. Your sign-in, in the system keychain, is shared. Cursor would load every server in your
+  `~/.cursor/mcp.json` into each agent session, so the plugin lists them as disabled for agents
+  (in `~/.cursor/buzz-acp/projects/`); agents use Buzz's tools. A project's `.cursor/` rules and
+  `AGENTS.md` in the workspace still apply.
+- **Silent turns end.** Cursor's CLI can stop mid-turn without an error. A turn with no word from
+  Cursor for 10 minutes (60 while a tool runs) is ended and reported; the next message carries on.
 - **Buzz's instructions start each session.** Cursor's ACP server can't add to its own system
   prompt, so Buzz's system prompt goes before a new session's first message, where it stays in
   the session's history.

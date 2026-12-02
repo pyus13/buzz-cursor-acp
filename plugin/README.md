@@ -25,6 +25,7 @@ Cursor**. Or run `cursor-agent login` in a terminal.
   Cursor's reviewer decide. *Plan* only posts a plan.
 
 The plugin keeps Cursor's settings for agents in `~/.cursor/buzz-acp`, so
-agents never change your terminal's model.
+agents never change your terminal's model, and keeps the MCP servers in your
+`~/.cursor/mcp.json` out of agent sessions.
 
 More: [github.com/pyus13/buzz-cursor-acp](https://github.com/pyus13/buzz-cursor-acp)

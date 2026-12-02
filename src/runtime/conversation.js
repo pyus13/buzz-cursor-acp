@@ -26,6 +26,13 @@ const SETTLE_MS = 5_000;
  * it is cancelled; and how long a cancel may take before the process stops. */
 const FAILURE_GRACE_MS = 60_000;
 const CANCEL_GRACE_MS = 15_000;
+/** How long a turn may go without a word from Cursor before it is ended:
+ * Cursor's CLI can stop mid-turn without an error. A tool still running,
+ * such as a long build, may take longer. */
+export const SILENCE_MS = 10 * 60_000;
+export const TOOL_SILENCE_MS = 60 * 60_000;
+const SILENCE_CHECK_MS = 30_000;
+const minutes = (ms) => Math.round(ms / 60_000);
 const EVENT_ID = /\b[0-9a-f]{64}\b/;
 const MESSAGE_TOOLS = new Set(["send", "reply_in_subthread"]);
 /** Told with each turn in Plan, where Buzz declines anything that would
@@ -144,7 +151,13 @@ class Turn {
     this.said = "";
     /** Cursor's own error, when its connection failed mid-turn. */
     this.failure = undefined;
+    /** Whether Cursor went silent, so the turn is reported even if it posted. */
+    this.stalled = false;
     this.watchdog = undefined;
+    /** When Cursor last said anything about the turn, and its tools running. */
+    this.heard = Date.now();
+    this.running = new Set();
+    this.silence = undefined;
     /** The prompt request the turn ends with: a steered message's, once one
      * joins it, as Cursor then answers the earlier one at once. */
     this.request = undefined;
@@ -152,6 +165,7 @@ class Turn {
     this.done = new Promise((resolve) => {
       this.finish = (result) => {
         clearTimeout(this.watchdog);
+        clearInterval(this.silence);
         resolve(result);
       };
     });
@@ -269,6 +283,7 @@ export class Conversation {
       sessionId: this.record.sessionId,
       prompt: [{ type: "text", text }],
     });
+    turn.heard = Date.now();
     this.record.cursor = prompt.cursor;
     this.save();
     turn.record?.prompt(delivery, text, true);
@@ -365,6 +380,7 @@ export class Conversation {
     });
     this.fresh = false;
     this.turn = turn;
+    this.listen(turn);
     this.starting = undefined;
     this.agent.changed();
     let result;
@@ -393,7 +409,7 @@ export class Conversation {
         answer = await this.settle(turn, conversation);
       }
       result = outcomeOf(answer?.stopReason);
-      if (turn.failure && !turn.posted && result.stopped) result = { ok: false, error: turn.failure };
+      if (turn.failure && (turn.stalled || !turn.posted) && result.stopped) result = { ok: false, error: turn.failure };
     } catch (error) {
       if (!turn.updated) {
         // Cursor never began: the next prompt shows the same messages.
@@ -564,9 +580,14 @@ export class Conversation {
     const update = withKind(raw, this.kinds);
     const turn = this.turn;
     if (!turn) return;
+    turn.heard = Date.now();
     turn.record?.update(update);
     if (AMBIENT.has(update.sessionUpdate)) return;
     turn.updated = true;
+    if (typeof update.toolCallId === "string") {
+      if (update.status === "completed" || update.status === "failed") turn.running.delete(update.toolCallId);
+      else if (update.sessionUpdate === "tool_call" || update.status === "in_progress") turn.running.add(update.toolCallId);
+    }
     if (update.sessionUpdate === "session_info_update") {
       if (typeof update.title === "string" && update.title && !turn.named) {
         turn.named = true;
@@ -588,16 +609,34 @@ export class Conversation {
   }
 
   /** Cursor said its connection failed, and such a turn may never end: if it
-   * hasn't soon, it is cancelled, and then its process stopped. */
+   * hasn't soon, it is ended. */
   watch(turn, failure) {
     turn.failure = failure;
+    turn.watchdog = setTimeout(() => this.abandon(turn), FAILURE_GRACE_MS);
+  }
+
+  /** Ends a turn Cursor went silent in: Cursor's CLI can stop mid-turn
+   * without an error, and the conversation would stay busy for good. */
+  listen(turn) {
+    turn.heard = Date.now();
+    turn.silence = setInterval(() => {
+      if (this.turn !== turn) return clearInterval(turn.silence);
+      const limit = turn.running.size ? TOOL_SILENCE_MS : SILENCE_MS;
+      if (turn.stalled || Date.now() - turn.heard < limit) return;
+      turn.stalled = true;
+      turn.failure = `Cursor stopped responding: nothing for ${minutes(limit)} minutes${turn.running.size ? " while a tool ran" : ""}, so the turn was ended. Mention the agent to carry on in the same session.`;
+      clearTimeout(turn.watchdog);
+      this.abandon(turn);
+    }, SILENCE_CHECK_MS);
+  }
+
+  /** Cancels the turn, and stops its process if that doesn't end it. */
+  abandon(turn) {
+    if (this.turn !== turn || !this.connection) return;
+    this.connection.notify("session/cancel", { sessionId: this.record?.sessionId });
     turn.watchdog = setTimeout(() => {
-      if (this.turn !== turn || !this.connection) return;
-      this.connection.notify("session/cancel", { sessionId: this.record?.sessionId });
-      turn.watchdog = setTimeout(() => {
-        if (this.turn === turn) this.lose();
-      }, CANCEL_GRACE_MS);
-    }, FAILURE_GRACE_MS);
+      if (this.turn === turn) this.lose();
+    }, CANCEL_GRACE_MS);
   }
 
   /** The session can't be used as it is: its process stops, and the next
@@ -700,6 +739,7 @@ export class Conversation {
     });
     turn.record.status("Compacting the session to free context.");
     this.turn = turn;
+    this.listen(turn);
     this.agent.changed();
     try {
       turn.request = this.connection.request("session/prompt", {

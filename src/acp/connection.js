@@ -22,12 +22,14 @@ export class AcpConnection {
   /** Starts Cursor's CLI in `cwd` and completes the ACP handshake. With an
    * `agent`, the process carries a Buzz credential that acts as that agent,
    * so `buzz` commands Cursor runs reach the community as it. `mode` is the
-   * Buzz permission mode it runs in, for its whole life. */
-  static async start(host, { cwd, agent, mode, permissionMode, onStderr, onDeclined } = {}) {
+   * Buzz permission mode it runs in, for its whole life. With `quiet` (a
+   * `QuietMcp`), the person's own MCP servers stay out of its sessions. */
+  static async start(host, { cwd, agent, mode, permissionMode, onStderr, onDeclined, quiet } = {}) {
     const connection = new AcpConnection(permissionMode, onStderr, onDeclined);
     connection.mode = mode;
     try {
       const configDir = await host.resolveDirectory(CONFIG_DIR);
+      await quiet?.apply(host, cwd);
       await connection.spawn(host, cwd, agent, [...modeArgs(mode), "acp"], configDir);
       if (agent && typeof connection.process.actAs === "function")
         await connection.process.actAs({ pubkey: agent.pubkey, relay: agent.relay }).catch((error) => {
@@ -83,7 +85,8 @@ export class AcpConnection {
       this.process = await host.spawn(PROCESS, {
         cwd,
         args,
-        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir },
+        // Settings and data (per-workspace state) apart from the person's own.
+        env: { ...ADAPTER_ENV, CURSOR_CONFIG_DIR: configDir, CURSOR_DATA_DIR: configDir },
         ...(agent ? { agentCredential: true } : {}),
         onStdout: (data) => {
           buffer += data;

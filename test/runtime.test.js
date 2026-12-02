@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_LIVE_SESSIONS } from "../src/constants.js";
-import { COMPACT_PROMPT, PLAN_NUDGE } from "../src/runtime/conversation.js";
+import { COMPACT_PROMPT, PLAN_NUDGE, SILENCE_MS, TOOL_SILENCE_MS } from "../src/runtime/conversation.js";
 import { Runtime } from "../src/runtime/runtime.js";
 import { fakeAgents, fakeKit, fakeStorage, mention } from "./fake-buzz.js";
 import { fakeCursor, fakeHostFor, tick } from "./fake-cursor.js";
@@ -8,9 +8,9 @@ import { fakeCursor, fakeHostFor, tick } from "./fake-cursor.js";
 const TYPE = "local.cursor-acp/cursor-acp";
 let runtimes = [];
 
-function setup({ script = {}, storage = fakeStorage(), kit = fakeKit() } = {}) {
+function setup({ script = {}, storage = fakeStorage(), kit = fakeKit(), files } = {}) {
   const cursor = fakeCursor(script);
-  const host = fakeHostFor(cursor);
+  const host = fakeHostFor(cursor, { files });
   const agents = fakeAgents({ kit, storage });
   const runtime = new Runtime({ agents, host, typeKey: TYPE });
   runtimes.push(runtime);
@@ -218,6 +218,90 @@ describe("mid-turn messages and Stop", () => {
     expect(calls(cursor, "session/cancel")).toHaveLength(1);
     expect(agentProcesses(cursor)[0].killed).toBe(true);
     expect(kit.replies[0].text).toMatch(/^Cursor \(ACP\) could not finish/);
+  });
+});
+
+describe("a turn Cursor goes silent in", () => {
+  const silent = (params, { update }) => {
+    update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+    return new Promise(() => {});
+  };
+
+  it("is ended and reported, and the next message reloads the session", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const { runtime, cursor, script, kit } = setup();
+    script.prompt = silent;
+    const message = mention("x", { root: "t" });
+    await runtime.run(message.delivery);
+    await vi.advanceTimersByTimeAsync(SILENCE_MS - 60_000);
+    expect(calls(cursor, "session/cancel")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(60_000 + 30_000 + 15_000 + 100);
+    const result = await message.done();
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/^Cursor stopped responding: nothing for 10 minutes/) });
+    expect(calls(cursor, "session/cancel")).toHaveLength(1);
+    expect(agentProcesses(cursor)[0].killed).toBe(true);
+    expect(kit.replies[0].text).toMatch(/could not finish: Cursor stopped responding/);
+    script.prompt = undefined;
+    const again = mention("y", { root: "t" });
+    await runtime.run(again.delivery);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await again.done()).toEqual({ ok: true });
+    expect(cursor.state.sessions.get("s1").loads).toBe(1);
+  });
+
+  it("waits longer while a tool is running", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const { runtime, cursor, script } = setup();
+    script.prompt = (params, { update }) => {
+      update({ sessionUpdate: "tool_call", toolCallId: "b", kind: "execute", status: "pending", rawInput: {} });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "in_progress" });
+      return new Promise(() => {});
+    };
+    const message = mention("build it");
+    await runtime.run(message.delivery);
+    await vi.advanceTimersByTimeAsync(SILENCE_MS * 2);
+    expect(calls(cursor, "session/cancel")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(TOOL_SILENCE_MS);
+    expect(calls(cursor, "session/cancel")).toHaveLength(1);
+  });
+
+  it("is never ended while Cursor keeps reporting", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const { runtime, cursor, script } = setup();
+    let say;
+    script.prompt = (params, { update }) => {
+      say = () => update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "." } });
+      return new Promise(() => {});
+    };
+    const message = mention("long");
+    await runtime.run(message.delivery);
+    for (let minute = 0; minute < 30; minute += 1) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      say();
+    }
+    expect(calls(cursor, "session/cancel")).toHaveLength(0);
+  });
+});
+
+describe("your own MCP servers", () => {
+  it("are disabled for agents, in the plugin's own Cursor data folder", async () => {
+    const files = {
+      "/home/test/.cursor/mcp.json": JSON.stringify({ mcpServers: { slack: {}, linear: {}, buzz: {} } }),
+      "/home/test/repo/.git/HEAD": "ref: refs/heads/main",
+    };
+    const { runtime, cursor, host } = setup({ files });
+    for (const [root, workspace] of [["a", "~/.buzz"], ["b", "~/repo/app"], ["c", "~/.buzz"]]) {
+      const message = mention("x", { root, config: { workspace } });
+      await runtime.run(message.delivery);
+      await settle(message);
+    }
+    // Once per workspace, keyed as Cursor keys it (a repository by its root);
+    // Buzz's own server stays.
+    expect(host.saved).toEqual([
+      { key: "home-test-buzz", names: ["linear", "slack"] },
+      { key: "home-test-repo", names: ["linear", "slack"] },
+    ]);
+    expect(agentProcesses(cursor)[0].options.env.CURSOR_DATA_DIR).toBe("/home/test/.cursor/buzz-acp");
   });
 });
 
